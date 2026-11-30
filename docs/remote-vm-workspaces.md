@@ -147,7 +147,7 @@ measurement. Browsing workload and tab count affect memory use.
 
 Install v5 beside earlier images and update the managed helper. On start,
 the helper inspects the running domain's actual QCOW2 backing image. Only
-a v4- or v5-backed guest receives a viewer URL. Earlier disks can continue using
+a v4-, v5- or v7-backed guest receives a viewer URL. Earlier disks can continue using
 pi-web-ui. Deploy the API, provisioning worker and remote operation reconciler
 together, plus Hosting for the viewer control. The SSH gateway needs no update.
 See [host setup](./guides/remote-vm-host-setup.md) for installation.
@@ -769,3 +769,26 @@ backed-up guest maintenance window, then start through Mapache. New images use
 the updated source through the existing VM payload preparation workflow. Never
 overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
 session runners do not need a new revision; the gateway does.
+
+
+### v7 default guest image (#746)
+
+New remote VMs use `ubuntu-24.04-v7`, containing the five-minute authorization
+renewal from #743 and the current minimal interactive Bash home-path rule.
+Version v6 is not reused because its previous rollout was reverted. The host
+helper keeps recognizing v4/v5 backing images for retained guests, and the
+backend accepts v7 inspection results for Chrome capability detection.
+
+The manifest, host helper default and backend default must move together.
+Build with the existing immutable remote-runner payload workflow, recording the
+source image digest, committed overlay hashes and final image checksum. Install
+v7 beside v5 before updating the host helper. Merging code or deploying Functions
+alone does not install an image on the remote host. Existing guests retain their
+original backing image and require a separate explicit runtime update.
+
+Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
+`resizeQueuedSession`, `vmGatewayResolve_v2` and `remoteVmCredentials_v2` for the
+shared provider/default and inspection changes. Standard Cloud Run session
+runners need no new revision; the gateway renewal revision from #743 is already
+compatible. Rollback restores the previous helper/default for future creation;
+keep all image files referenced by existing overlays.
