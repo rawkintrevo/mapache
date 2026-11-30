@@ -714,3 +714,15 @@ admission at the same configuration boundary. Do not remove the remote
 provider dispatch, gateway, host key material or guest disks during rollback;
 existing workspaces need those paths to stop, reconnect or finish deletion.
 
+
+### Terminal home on new guest images
+
+The guest mounts the retained `home` directory at `/home/mapache` before starting
+`mapache-guest.service`. New terminals use the current project, or that home path
+when no project is selected. A bind mount keeps `pwd -P` on the login path too.
+Build the guest with the matching runner payload. Existing disks are not rewritten.
+
+To verify on a disposable guest, open New Terminal before selecting a project
+and check `pwd` and `pwd -P`. Select a project, open another terminal and check
+that only the new terminal starts there. Write a file under `$HOME`, reboot the
+guest, and verify it is present at both home paths.

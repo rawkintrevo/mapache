@@ -13,13 +13,23 @@ function isolateRunnerGoogleCredentials(env = process.env) {
   return {workspaceGoogleApplicationCredentials};
 }
 
-// The remote guest already has this link from the image build.
 function configureHomeAlias(config, homeAlias = "/home/mapache") {
-  if (!config.isPrivateRuntime && !config.retainedDiskMode) return;
+  const remoteGuestMode = config.remoteGuestMode === true;
+  if (!config.isPrivateRuntime && !config.retainedDiskMode && !remoteGuestMode) return;
   try {
     fs.symlinkSync(config.homeDir, homeAlias);
   } catch (error) {
-    if (error.code !== "EEXIST" || fs.readlinkSync(homeAlias) !== config.homeDir) throw error;
+    if (error.code !== "EEXIST") throw error;
+    // Remote guests may bind-mount the durable home instead of using the image's symlink.
+    const aliasStat = remoteGuestMode ? fs.lstatSync(homeAlias, {bigint: true}) : null;
+    if (aliasStat?.isDirectory()) {
+      const homeStat = fs.statSync(config.homeDir, {bigint: true});
+      if (!homeStat.isDirectory() || aliasStat.dev !== homeStat.dev || aliasStat.ino !== homeStat.ino) {
+        throw error;
+      }
+    } else if (fs.readlinkSync(homeAlias) !== config.homeDir) {
+      throw error;
+    }
   }
   config.workspaceProcessHome = homeAlias;
 }

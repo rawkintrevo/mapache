@@ -1,0 +1,9 @@
+[Unit]
+Description=Expose the retained Mapache home at its login path
+RequiresMountsFor=/var/lib/mapache/workspace/home
+
+[Mount]
+What=/var/lib/mapache/workspace/home
+Where=/home/mapache
+Type=none
+Options=bind
