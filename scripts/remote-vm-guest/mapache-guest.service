@@ -1,7 +1,8 @@
 [Unit]
 Description=Mapache remote VM workspace runtime
 Wants=network-online.target
-After=network-online.target
+Requires=home-mapache.mount
+After=network-online.target home-mapache.mount
 StartLimitIntervalSec=0
 ConditionPathExists=/opt/mapache/payload/session-runner/server.js
 ConditionPathExists=/opt/mapache/payload/runtime/bin/node
@@ -16,7 +17,7 @@ Environment=MAPACHE_RUNTIME_PROVIDER=remote-libvirt
 Environment=WORKSPACE_STORAGE_MODE=retained-disk
 Environment=MAPACHE_RETAINED_DISK_ROOT=/var/lib/mapache/workspace
 Environment=WORKSPACE_DIR=/var/lib/mapache/workspace/workspace
-Environment=HOME=/var/lib/mapache/workspace/home
+Environment=HOME=/home/mapache
 Environment=MAPACHE_HOME_DIR=/var/lib/mapache/workspace/home
 Environment=MAPACHE_USER_BIN_DIR=/var/lib/mapache/workspace/home/.local/bin
 Environment=MAPACHE_AGENT_UI_VERSION=pi-web-ui-v1

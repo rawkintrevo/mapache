@@ -42,7 +42,7 @@ test("workspace child environment receives the preserved credential path", () =>
 test("private and retained runners keep HOME stable across writes and restarts", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mapache-home-"));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
-  for (const mode of ["isPrivateRuntime", "retainedDiskMode"]) {
+  for (const mode of ["isPrivateRuntime", "retainedDiskMode", "remoteGuestMode"]) {
     const homeDir = path.join(root, "workspace", mode);
     const alias = path.join(root, mode);
     const config = {[mode]: true, homeDir};
@@ -59,6 +59,41 @@ test("private and retained runners keep HOME stable across writes and restarts",
     assert.throws(() => configureHomeAlias({...config, homeDir: root}, alias));
     assert.equal(await fs.readlink(alias), homeDir);
   }
+});
+
+test("only remote guests accept a real home alias with the durable directory's identity", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mapache-mounted-home-"));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const alias = path.join(root, "home");
+  const durableRoot = path.join(root, "durable");
+  const homeDir = path.join(durableRoot, "home");
+  await fs.mkdir(alias);
+  // Reach the same inode through another path without requiring mount privileges.
+  await fs.symlink(root, durableRoot);
+
+  const config = {retainedDiskMode: true, remoteGuestMode: true, homeDir};
+  configureHomeAlias(config, alias);
+  configureHomeAlias(config, alias);
+  assert.equal(createWorkspaceProcessEnvironment(config).HOME, alias);
+  assert.ok((await fs.lstat(alias)).isDirectory());
+
+  const gcpConfig = {retainedDiskMode: true, homeDir};
+  assert.throws(() => configureHomeAlias(gcpConfig, alias), {code: "EINVAL"});
+  assert.equal(gcpConfig.workspaceProcessHome, undefined);
+});
+
+test("remote guests reject an unrelated real home directory", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mapache-unrelated-home-"));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const alias = path.join(root, "home");
+  const homeDir = path.join(root, "durable-home");
+  await fs.mkdir(alias);
+  await fs.mkdir(homeDir);
+
+  const config = {retainedDiskMode: true, remoteGuestMode: true, homeDir};
+  assert.throws(() => configureHomeAlias(config, alias), {code: "EEXIST"});
+  assert.equal(config.workspaceProcessHome, undefined);
+  assert.ok((await fs.lstat(alias)).isDirectory());
 });
 
 test("private runtime child environment moves HOME and XDG state out of the worktree", () => {

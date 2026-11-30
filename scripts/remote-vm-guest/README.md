@@ -1,9 +1,11 @@
 # Versioned remote VM guest image
 
-`manifest.json` is the v5 guest contract for the remote-libvirt provider:
+`manifest.json` is the v6 candidate guest contract for the remote-libvirt provider:
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
 The base image is a dated Ubuntu release artifact with a checked-in SHA-256;
 the builder refuses a changed or unverified base image.
+Build v6 side by side with v5 for a disposable boot test. The production host
+and provisioning defaults remain on v5 until the candidate passes.
 
 The guest payload is extracted from an immutable `remote-vm-runner` image. That
 image is built by `session-runner/Dockerfile.remote-vm-runner` and uses the
@@ -36,7 +38,7 @@ scripts/remote-vm-guest/prepare-repaired-vm-payload.sh \
 scripts/remote-vm-guest/build-image.py \
   --base-image /var/tmp/ubuntu-24.04-server-cloudimg-amd64.img \
   --payload /tmp/mapache-guest-payload \
-  --output /var/lib/mapache-vm/images/ubuntu-24.04-v5.qcow2
+  --output /var/lib/mapache-vm/images/ubuntu-24.04-v6.qcow2
 ```
 
 The resulting image contains no owner, host, Firebase, model-provider, or SSH

@@ -17,8 +17,8 @@ fi
 : "${MAPACHE_AGENT_UI_VERSION:=pi-web-ui-v1}"
 : "${MAPACHE_RETAINED_DISK_ROOT:=${DATA_ROOT}}"
 : "${WORKSPACE_DIR:=${DATA_ROOT}/workspace}"
-: "${HOME:=${DATA_ROOT}/home}"
-: "${MAPACHE_HOME_DIR:=${HOME}}"
+: "${HOME:=/home/mapache}"
+: "${MAPACHE_HOME_DIR:=${DATA_ROOT}/home}"
 : "${RUNNER_BIND_HOST:=private-guest-interface}"
 : "${PORT:=8080}"
 : "${OWNER_UID:=}"
@@ -42,7 +42,7 @@ if [[ "${MAPACHE_RETAINED_DISK_ROOT}" != "${DATA_ROOT}" ]]; then
   echo "refusing an unowned retained-disk root" >&2
   exit 78
 fi
-if [[ "${WORKSPACE_DIR}" != "${DATA_ROOT}/workspace" || "${HOME}" != "${DATA_ROOT}/home" || "${MAPACHE_HOME_DIR}" != "${DATA_ROOT}/home" ]]; then
+if [[ "${WORKSPACE_DIR}" != "${DATA_ROOT}/workspace" || "${HOME}" != "/home/mapache" || ! "${HOME}" -ef "${DATA_ROOT}/home" || "${MAPACHE_HOME_DIR}" != "${DATA_ROOT}/home" ]]; then
   echo "refusing guest paths outside the retained disk" >&2
   exit 78
 fi
