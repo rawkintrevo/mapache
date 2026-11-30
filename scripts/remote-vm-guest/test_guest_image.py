@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 import stat
+import subprocess
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,8 +21,26 @@ class GuestImageTests(unittest.TestCase):
     def setUp(self):
         self.manifest = builder.load_manifest()
 
+    def test_interactive_home_preserves_project_and_noninteractive_cwd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "physical"
+            home.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(home)
+            project = home / "project"
+            project.mkdir()
+            # Substitute only the deployment path to exercise identical logic
+            # without modifying the test machine's real home.
+            script = (ROOT / "interactive-home.sh").read_text().replace("/home/mapache", str(alias))
+            env = {**os.environ, "HOME": str(alias), "PWD": str(home)}
+            for cwd, interactive, expected in [(home, True, alias), (project, True, project), (home, False, home)]:
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-ic" if interactive else "-c",
+                                         script + "\npwd -L"], cwd=cwd, env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), str(expected))
+
     def test_manifest_pins_guest_contract(self):
-        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v6")
+        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v5")
         self.assertEqual(self.manifest["runtime"]["source"], "session-runner/Dockerfile.remote-vm-runner")
         self.assertEqual(self.manifest["runtime"]["sourceVariant"], "remote-vm-runner")
         self.assertEqual(self.manifest["resources"], {
@@ -139,10 +159,10 @@ class GuestImageTests(unittest.TestCase):
                     self.assertEqual(destination, "/opt/mapache")
                     directories = [command[i + 1] for i, value in enumerate(command) if value == "--mkdir"]
                     self.assertIn("/usr/local/libexec", directories)
+                    self.assertIn("/etc/bash.bashrc:. /etc/mapache-vm/interactive-home.sh", command)
                     self.assertTrue(set(self.manifest["durablePaths"]).issubset(directories))
                     self.assertIn("ln -s /var/lib/mapache/workspace/workspace /workspace", command)
-                    self.assertIn("/home/mapache", directories)
-                    self.assertTrue(any(item.endswith(":/etc/systemd/system/home-mapache.mount") for item in command))
+                    self.assertIn("ln -sT /var/lib/mapache/workspace/home /home/mapache", command)
                     self.assertIn("grub-install --target=i386-pc /dev/sda && update-grub", command)
                     for i, value in enumerate(command):
                         if value == "--upload":

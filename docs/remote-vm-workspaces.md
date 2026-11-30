@@ -145,9 +145,9 @@ isolated KVM canary, Chrome, Xvfb, x11vnc and Openbox together used about
 470 MiB of proportional memory with one local form open. This is an idle
 measurement. Browsing workload and tab count affect memory use.
 
-Install v6 beside earlier images and update the managed helper. On start,
+Install v5 beside earlier images and update the managed helper. On start,
 the helper inspects the running domain's actual QCOW2 backing image. Only
-a v4-, v5-, or v6-backed guest receives a viewer URL. Earlier disks can continue using
+a v4- or v5-backed guest receives a viewer URL. Earlier disks can continue using
 pi-web-ui. Deploy the API, provisioning worker and remote operation reconciler
 together, plus Hosting for the viewer control. The SSH gateway needs no update.
 See [host setup](./guides/remote-vm-host-setup.md) for installation.
@@ -436,7 +436,7 @@ remote-operation workers together; existing Cloud Run runners do not need
 new revisions. Live guest boot and broker readiness remain the rollout gate.
 
 The checked-in `scripts/remote-vm-guest/manifest.json` defines guest image
-`ubuntu-24.04-v6`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
+`ubuntu-24.04-v5`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
 thin-provisioned QCOW2 disk. `build-image.py` verifies the dated Ubuntu cloud
 image SHA-256 before producing a standalone QCOW2, validates an immutable
 `remote-vm-runner` payload, and records a sidecar manifest with the base,
@@ -444,11 +444,11 @@ upstream digest, guest overlay, payload and output hashes. The VM packaging
 entry point requires a content-addressed `remote-vm-runner` image; mutable tags
 are not accepted.
 
-`prepare-repaired-vm-payload.sh` is the v6 packaging entry point. It calls the
+`prepare-repaired-vm-payload.sh` is the v5 packaging entry point. It calls the
 immutable extraction command and overlays only the committed #682 guest files,
 recording their source commit and individual hashes in `payload.json`. No
-upstream runner release is rebuilt for this repair. v6 is installed alongside
-earlier versions: the provider default is v6 for newly created workspaces,
+upstream runner release is rebuilt for this repair. v5 is installed alongside
+earlier versions: the provider default is v5 for newly created workspaces,
 while existing descriptors and retained disks are never silently rebased.
 
 The payload reuses the pinned `pi-web-ui-v1` runtime and session runner, so the
@@ -715,14 +715,19 @@ provider dispatch, gateway, host key material or guest disks during rollback;
 existing workspaces need those paths to stop, reconnect or finish deletion.
 
 
-### Terminal home on new guest images
+### Interactive terminal home spelling
 
-The guest mounts the retained `home` directory at `/home/mapache` before starting
-`mapache-guest.service`. New terminals use the current project, or that home path
-when no project is selected. A bind mount keeps `pwd -P` on the login path too.
-Build the guest with the matching runner payload. Existing disks are not rewritten.
+pi-web-ui canonicalizes terminal working directories before spawning Bash.
+The remote guest sources `scripts/remote-vm-guest/interactive-home.sh` from
+`/etc/bash.bashrc`: if an interactive shell is already at the directory named
+by `/home/mapache`, it runs `cd -L "$HOME"`. Selected project directories are
+not changed. `pwd` shows the logical home while `pwd -P` still shows the durable
+backing directory. No bind mount or upstream patch is needed; GCP is unchanged.
 
-To verify on a disposable guest, open New Terminal before selecting a project
-and check `pwd` and `pwd -P`. Select a project, open another terminal and check
-that only the new terminal starts there. Write a file under `$HOME`, reboot the
-guest, and verify it is present at both home paths.
+For an existing remote guest, install the file at
+`/etc/mapache-vm/interactive-home.sh` and source it once from `/etc/bash.bashrc`.
+This is a **guest-side** change, not a libvirt-host change. It takes effect in
+new Bash terminals without a reboot. Do not overwrite any existing QCOW2 base
+image to deploy this shell configuration. Reverting the v6 defaults does not
+undo a v6 image or mount already installed on a host or guest; inventory those
+before any runtime rollback and keep backing images referenced by existing disks.

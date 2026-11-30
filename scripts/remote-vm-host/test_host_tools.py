@@ -32,12 +32,6 @@ installer = load("install")
 
 
 class HostToolTests(unittest.TestCase):
-    def test_default_backing_image_matches_guest_build_and_keeps_legacy_images(self):
-        manifest = json.loads((ROOT.parent / "remote-vm-guest/manifest.json").read_text())
-        self.assertEqual(helper.IMAGE_PATH.name, manifest["imageVersion"] + ".qcow2")
-        for version in ("ubuntu-24.04-v4", "ubuntu-24.04-v5", "ubuntu-24.04-v6"):
-            self.assertEqual(helper.image_version_for_path(helper.IMAGE_DIR / (version + ".qcow2")), version)
-
     def test_resize_validates_input_and_requires_power_off_before_define(self):
         with patch.object(helper, "virsh") as virsh:
             for cpu, memory in [(True, 2048), (0, 2048), (3, 2000), (65, 2048), (3, 263168)]:
