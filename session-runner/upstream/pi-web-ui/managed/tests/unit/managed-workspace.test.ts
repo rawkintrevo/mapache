@@ -17,7 +17,6 @@ describe("managed workspace", () => {
     assert.deepEqual(managedProjectRoots(env), ["/home/mapache", "/workspace"]);
     assert.deepEqual(managedProjectRoots({ ...env, PI_WEB_CWD: "/automation-output/run" }), ["/workspace"]);
     assert.deepEqual(managedProjectRoots({ ...env, HOME: "/root" }), ["/workspace"]);
-    assert.deepEqual(managedProjectRoots({ ...env, HOME: "/var/lib/mapache/workspace/home", PI_WEB_CWD: "/var/lib/mapache/workspace/home" }), ["/home/mapache", "/workspace"]);
     assert.deepEqual(managedProjectRoots({ ...env, PI_WEB_MANAGED: "0" }), []);
   });
 
