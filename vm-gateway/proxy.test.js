@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const {once} = require("node:events");
 const {WebSocketServer, WebSocket} = require("ws");
-const {createGateway, authorizationInput, sameAuthority, validateTarget} = require("./proxy");
+const {createGateway, authorizationInput, sameAuthority, validateTarget, renewalDelay} = require("./proxy");
 
 async function fixture(t, resolveOverride) {
   let requests = 0;
@@ -260,4 +260,22 @@ test("target validation rejects arbitrary forwarding and auth parsing removes th
   assert.equal(input.forwardPath, "/agent/?x=1");
   assert.equal(sameAuthority(valid, {...valid, privateKey: "different"}), true);
   assert.equal(sameAuthority(valid, {...valid, hostKeyFingerprint: "SHA256/changed-key"}), false);
+});
+
+test("remote renewal waits five minutes with headroom; short and legacy leases renew before expiry", () => {
+  assert.equal(renewalDelay({transport: "ssh"}, 330000), 300000);
+  assert.equal(renewalDelay({transport: "ssh"}, 10000), 5000);
+  assert.equal(renewalDelay({transport: "ssh"}, 400), 200);
+  assert.equal(renewalDelay({transport: "direct"}, 10000), 5000);
+  assert.equal(renewalDelay({transport: "ssh"}, 1), 1);
+});
+
+test("long remote authority is accepted while legacy authority stays bounded", () => {
+  const base = {sessionId: "s1", generation: 1, bootId: "b1", validUntil: Date.now() + 329000};
+  const remote = {...base, transport: "ssh", sshAddress: "home.example.com", sshPort: 22,
+    sshUsername: "mapache", hostKeyFingerprint: "SHA256/abcdefghijklmno", privateKey: "x".repeat(128),
+    guestAddress: "192.168.250.12", guestPort: 8080};
+  assert.doesNotThrow(() => validateTarget(remote));
+  assert.throws(() => validateTarget({...remote, validUntil: Date.now() + 331000}));
+  assert.throws(() => validateTarget({...base, transport: "direct", address: "10.90.0.3", port: 8080}));
 });

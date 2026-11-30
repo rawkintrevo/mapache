@@ -292,7 +292,7 @@ when changing this transport contract; session runner revisions are unchanged.
 The relay opens pinned SSH forwarding channels to the managed host, strips
 browser credentials and forwarding headers, and injects the short-lived access
 cookie on the private guest request. HTTP bodies and WebSocket frames stream
-with backpressure. A five-second bounded reauthorization loop closes a route
+with backpressure. A five-minute bounded reauthorization loop for remote SSH routes closes a route
 when the host, guest, owner, session, generation, or deletion state changes;
 gateway/SSH loss closes the route without stopping the guest, and the client
 must request a fresh access URL. The legacy Compute Engine route remains an
@@ -502,7 +502,7 @@ design.
 
 `functions/remoteVmCredentials.service.js` exposes the token-gated
 `remoteVmCredentials_v2` broker used by remote guests. A guest signs a
-five-minute `remote-credentials` token with its session browser-access secret;
+six-minute `remote-credentials` token with its session browser-access secret;
 the broker re-reads the owner/workspace/session records and fences the request
 by the current remote runtime generation and boot identity before returning
 material. It returns only the selected Pi/provider entries, selected generic
@@ -614,7 +614,8 @@ volumes. The bootstrap never replaces an established disk identity.
 Home guests have no Firebase service-account credentials. The server selects
 `remoteWorkspaceAuthority.js` instead of the Cloud Run Firestore authority.
 It validates the lifecycle-issued boot/session/generation through the existing
-credential broker every five seconds, caps local admission at fifteen seconds,
+credential broker every five minutes, caps local admission at five minutes plus
+thirty seconds (and never beyond the broker response expiry),
 and stops pi-web-ui on denial, transport failure or expiry. The remote-only
 `remoteAuthorityLoss.js` handler then exits the runner with status 1, including
 when agent shutdown fails or exceeds five seconds. Systemd's existing
@@ -731,3 +732,40 @@ new Bash terminals without a reboot. Do not overwrite any existing QCOW2 base
 image to deploy this shell configuration. Reverting the v6 defaults does not
 undo a v6 image or mount already installed on a host or guest; inventory those
 before any runtime rollback and keep backing images referenced by existing disks.
+
+
+### Five-minute remote authorization renewal (#743)
+
+`session-runner/lib/remoteWorkspaceAuthority.js` renews guest admission every
+300 seconds. Its 330-second local deadline leaves room for the existing
+10-second broker request deadline. Both credential signers/verifiers use a
+six-minute token lifetime; the broker still caps its response at token expiry.
+A failed renewal still stops the agent immediately. This reduces check frequency;
+it does not add retry-on-failure behavior.
+
+`functions/vmGatewayResolve.service.js` issues remote SSH authority for at most
+330 seconds, capped by the browser token expiry. `vm-gateway/proxy.js` renews
+those live routes every 300 seconds, sooner for shorter remaining leases.
+Every new HTTP/WebSocket request still requires authorization. Existing
+Compute Engine routes keep their 10-second leases and five-second checks.
+SSH transport keepalives remain at five seconds; they are not authorization
+checks. Revocation of an already admitted remote guest/socket can now take
+roughly five minutes to be observed, with a hard 330-second admission ceiling.
+Explicit denial at a check still closes access immediately.
+
+Rollout order matters: deploy the gateway accepting the longer leases first,
+then `vmGatewayResolve_v2` and `remoteVmCredentials_v2`, then updated guest
+payloads. The gateway remains compatible with an old resolver's short leases;
+the broker accepts older five-minute guest tokens. Deploy the credential broker
+before installing guests that issue six-minute tokens. Roll back guests before
+rolling back the broker, and roll back the resolver before the gateway.
+
+Existing retained VMs do not receive runtime files through a stop/start or a
+host-helper update. Apply the two changed guest files
+`session-runner/lib/remoteCredentials.service.js` and
+`session-runner/lib/remoteWorkspaceAuthority.js` to their matching installed
+payload under `/opt/mapache/payload/session-runner/lib/` during a stopped,
+backed-up guest maintenance window, then start through Mapache. New images use
+the updated source through the existing VM payload preparation workflow. Never
+overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
+session runners do not need a new revision; the gateway does.
