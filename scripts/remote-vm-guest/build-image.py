@@ -293,6 +293,8 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
             "--upload", f"{bootstrap}:/usr/local/libexec/mapache-guest-bootstrap",
             "--upload", f"{unit}:/etc/systemd/system/mapache-guest.service",
             "--run", str(ROOT / "install-chrome.sh"),
+            "--upload", f"{ROOT / 'interactive-home.sh'}:/etc/mapache-vm/interactive-home.sh",
+            "--append-line", "/etc/bash.bashrc:. /etc/mapache-vm/interactive-home.sh",
             "--run-command", "useradd --system --no-create-home --home-dir /home/mapache --shell /usr/sbin/nologin mapache || true",
             "--run-command", "chown -R mapache:mapache /var/lib/mapache",
             "--run-command", "ln -sT /var/lib/mapache/workspace/home /home/mapache",

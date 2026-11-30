@@ -714,3 +714,20 @@ admission at the same configuration boundary. Do not remove the remote
 provider dispatch, gateway, host key material or guest disks during rollback;
 existing workspaces need those paths to stop, reconnect or finish deletion.
 
+
+### Interactive terminal home spelling
+
+pi-web-ui canonicalizes terminal working directories before spawning Bash.
+The remote guest sources `scripts/remote-vm-guest/interactive-home.sh` from
+`/etc/bash.bashrc`: if an interactive shell is already at the directory named
+by `/home/mapache`, it runs `cd -L "$HOME"`. Selected project directories are
+not changed. `pwd` shows the logical home while `pwd -P` still shows the durable
+backing directory. No bind mount or upstream patch is needed; GCP is unchanged.
+
+For an existing remote guest, install the file at
+`/etc/mapache-vm/interactive-home.sh` and source it once from `/etc/bash.bashrc`.
+This is a **guest-side** change, not a libvirt-host change. It takes effect in
+new Bash terminals without a reboot. Do not overwrite any existing QCOW2 base
+image to deploy this shell configuration. Reverting the v6 defaults does not
+undo a v6 image or mount already installed on a host or guest; inventory those
+before any runtime rollback and keep backing images referenced by existing disks.

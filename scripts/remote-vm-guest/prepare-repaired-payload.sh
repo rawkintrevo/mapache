@@ -51,6 +51,7 @@ guest_build_files=(
   "scripts/remote-vm-guest/mapache-guest-bootstrap.sh"
   "scripts/remote-vm-guest/mapache-guest.service"
   "scripts/remote-vm-guest/install-chrome.sh"
+  "scripts/remote-vm-guest/interactive-home.sh"
 )
 for relative in "${overlay_files[@]}" "${guest_build_files[@]}"; do
   source_path="${repo_root}/${relative}"
