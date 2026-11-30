@@ -85,8 +85,9 @@ python3 scripts/remote-vm-guest/verify-auth-image.py \
   --evidence /tmp/mapache-auth-image-serial.log
 ```
 
-The verifier needs system-libvirt access, a readable base image, the managed
-network, and 2 GiB of spare RAM. It checks the installed guest credential token
+The verifier needs system-libvirt access, `virt-cat` with a working libguestfs
+appliance, a readable base image, the managed network, and 2 GiB of spare RAM.
+It saves the probe output beside the serial log with a `.result.txt` suffix. It checks the installed guest credential token
 lifetime, absence of five-second polling, admission beyond the old 15-second
 limit, and successful renewal after five minutes. It removes its own disposable
 domain and overlay afterward. The base is never booted writable. This is a real

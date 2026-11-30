@@ -83,7 +83,7 @@ def verify(image, evidence):
         run("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", image, disk)
         config = {"write_files": [{"path": "/root/check-auth.cjs", "content": PROBE}],
                   "runcmd": [["systemctl", "stop", "mapache-guest.service"],
-                             ["sh", "-c", "/opt/mapache/payload/runtime/bin/node /root/check-auth.cjs >/dev/ttyS0 2>&1; sync; shutdown -h now"]]}
+                             ["sh", "-c", "/opt/mapache/payload/runtime/bin/node /root/check-auth.cjs >/root/auth-result.log 2>&1; sync; shutdown -h now"]]}
         seed = directory / "user-data"
         seed.write_text("#cloud-config\n" + json.dumps(config))
         metadata = directory / "metadata"
@@ -115,9 +115,10 @@ def verify(image, evidence):
                 time.sleep(5)
             else:
                 raise RuntimeError("auth image smoke timed out")
-            log = serial.read_text(errors="replace")
-            if "AUTH_IMAGE_PASS brokerCalls=2" not in log or "AUTH_IMAGE_FAIL" in log:
-                raise RuntimeError("guest auth probe failed; inspect local serial evidence")
+            result = run("virt-cat", "-a", disk, "/root/auth-result.log")
+            evidence.with_suffix(".result.txt").write_text(result)
+            if "AUTH_IMAGE_PASS brokerCalls=2" not in result or "AUTH_IMAGE_FAIL" in result:
+                raise RuntimeError("guest auth probe failed; inspect local result evidence")
             print("PASS: installed guest runtime renewed once at five minutes and retained admission", flush=True)
         finally:
             if serial.exists():
