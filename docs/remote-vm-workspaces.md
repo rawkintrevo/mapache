@@ -731,3 +731,7 @@ new Bash terminals without a reboot. Do not overwrite any existing QCOW2 base
 image to deploy this shell configuration. Reverting the v6 defaults does not
 undo a v6 image or mount already installed on a host or guest; inventory those
 before any runtime rollback and keep backing images referenced by existing disks.
+
+New remote guests also receive this rule through cloud-init, so an updated
+host `mapache_guest_config.py` applies it even with the existing v5 base image.
+See [the host update instructions](./guides/remote-vm-host-setup.md#update-terminal-home-configuration-without-rebuilding-images).

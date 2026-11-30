@@ -151,3 +151,23 @@ not delete the host's libvirt network or guest disks while workspaces still
 reference them; workspace deletion queues verified helper cleanup and keeps an
 offline deletion pending for retry.
 
+
+## Update terminal home configuration without rebuilding images
+
+New guests receive the logical-home Bash configuration from the NoCloud seed.
+After pulling the release containing this change, run from the repository root
+on the **libvirt host**:
+
+```bash
+sudo install -o root -g root -m 0644 \
+  scripts/remote-vm-host/mapache_guest_config.py \
+  /usr/local/libexec/mapache_guest_config.py
+```
+
+No host or guest restart is needed. Newly provisioned guests receive the shell
+file and a single source line in `/etc/bash.bashrc` before the cloud-init guest
+service restart, including guests based on the existing v5 QCOW2. Existing
+seed configurations are not invalidated just by this code update; already
+created workspaces are not automatically upgraded. Test with a fresh workspace:
+`pwd` at home should print `/home/mapache`; a selected project must stay selected.
+Do not rebuild, replace, or rebase an existing QCOW2 image for this change.
