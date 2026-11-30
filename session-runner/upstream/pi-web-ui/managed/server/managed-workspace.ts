@@ -40,9 +40,9 @@ export function managedProjectRoots(env: NodeJS.ProcessEnv = process.env): strin
 	if (output && output === env.PI_WEB_CWD && /^\/automation-output\/[a-zA-Z0-9_-]+$/.test(output)) {
 		return [output, MANAGED_WORKSPACE_ROOT];
 	}
-	return env.HOME === MAPACHE_HOME && env.PI_WEB_CWD === MAPACHE_HOME
-		? [MAPACHE_HOME, MANAGED_WORKSPACE_ROOT]
-		: [MANAGED_WORKSPACE_ROOT];
+	const homeAlias = (env.HOME === MAPACHE_HOME || isCanonicalPathWithinRootSync(MAPACHE_HOME, env.HOME || "")) &&
+		(env.PI_WEB_CWD === MAPACHE_HOME || isCanonicalPathWithinRootSync(MAPACHE_HOME, env.PI_WEB_CWD || ""));
+	return homeAlias ? [MAPACHE_HOME, MANAGED_WORKSPACE_ROOT] : [MANAGED_WORKSPACE_ROOT];
 }
 
 export function managedCwdAllowed(target: string, roots = managedProjectRoots()): boolean {

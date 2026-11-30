@@ -57,6 +57,7 @@
     ]
   },
   "patches": [
-    "patches/managed-keel.patch"
+    "patches/managed-keel.patch",
+    "patches/0041-logical-terminal-cwd.patch"
   ]
 }

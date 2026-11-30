@@ -96,7 +96,9 @@ MCP loading path so tools are not duplicated. Agent settings belong to pi-web-ui
 and must not be overwritten by legacy bootstrap or synchronization logic.
 
 One pi-web-ui runtime owns agent conversations; do not auto-start the former Pi
-TUI or Goals RPC process. Its terminal is a shell/tool surface. Concurrent
+TUI or Goals RPC process. Its terminal is a shell/tool surface. A new terminal
+uses the selected project directory when one is open; otherwise it starts at the
+logical runner home (`$HOME`, displayed as `/home/mapache`). Concurrent
 conversations may edit the same workspace, as upstream supports; this does not
 provide isolated per-conversation worktrees.
 

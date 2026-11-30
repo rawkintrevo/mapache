@@ -1,0 +1,20 @@
+--- a/server/terminals.ts
++++ b/server/terminals.ts
+@@ -17,6 +17,7 @@
+ } from "./native-cli.js";
+ import type { NativeCliModelConnection } from "./native-cli-model.js";
+ import type { NativeCliRuntimeHooks, PreparedNativeCliSession } from "./native-cli-runtime.js";
++import { managedDisplayPath } from "./managed-workspace.js";
+ import {
+ 	attachPersistentRemoteNativeCli,
+ 	openPersistentRemoteNativeCli,
+@@ -1383,6 +1384,9 @@
+ 		const localConpty = process.platform === "win32" && !(targetUri && sshSvc);
+ 		let pty: IPty;
+ 		let env = { ...shellEnv(), ...nativeCliEnv } as Record<string, string>;
++		if (!targetUri) {
++			try { env.PWD = managedDisplayPath(abs); } catch { env.PWD = abs; }
++		}
+ 		try {
+ 			if (nativeCli) {
+ 				const launch = resolveNativeCliLaunch(nativeCliLaunchConfig ?? nativeCli, {
