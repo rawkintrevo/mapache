@@ -151,3 +151,34 @@ not delete the host's libvirt network or guest disks while workspaces still
 reference them; workspace deletion queues verified helper cleanup and keeps an
 offline deletion pending for retry.
 
+
+## Routine host configuration updates
+
+`install.py` is for initial host setup. Use `update.py` for subsequent helper and
+cloud-init configuration updates, from a reviewed release checkout on the host:
+
+```bash
+git pull --ff-only
+sudo python3 scripts/remote-vm-host/update.py --dry-run
+sudo python3 scripts/remote-vm-host/update.py
+```
+
+The updater only manages `/usr/local/libexec/mapache-vm-helper` and
+`/usr/local/libexec/mapache_guest_config.py`. It validates Python syntax, saves
+replaced files in a private backup, and reports readiness using the existing
+installer check. Keep the reported backup ID for an explicit rollback:
+
+```bash
+sudo python3 scripts/remote-vm-host/update.py --rollback BACKUP_ID
+```
+
+Re-running an unchanged update is safe. The updater does not install packages,
+modify SSH/network configuration, replace QCOW2 images, alter guest disks, or
+restart guests. New cloud-init settings apply to newly provisioned guests;
+existing guests are not retroactively changed. A failed readiness check can
+reflect an existing host problem: inspect the report rather than assuming a
+configuration rollback will repair libvirt or networking.
+
+Image upgrades are a separate operator action. If a release changes the helper's
+default image version, stage that image before updating the helper; configuration
+updates never download or activate image files themselves.
