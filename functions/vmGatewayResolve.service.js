@@ -9,7 +9,8 @@ const {isRemoteLibvirtRuntime, normalizeRuntimeDescriptor} = require("./runtimeP
 // The guest runner is the authenticated gateway target on 8080. The embedded
 // pi-web-ui child remains a loopback-only upstream on 8787 inside the guest.
 const DEFAULT_AGENT_PORT = 8080;
-const ROUTE_TTL_MS = 10_000;
+const ROUTE_TTL_MS = 10_000; // Legacy Compute Engine contract.
+const REMOTE_ROUTE_TTL_MS = 5 * 60 * 1000 + 30_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const HOST_PATTERN = /^[a-z0-9][a-z0-9.-]{0,252}$/;
 const PATH_PATTERN = /^\/(?:agent(?:\/|$)|runner\/health(?:\/)?$)/;
@@ -108,7 +109,7 @@ function createVmGatewayResolveService({db, now = Date.now, allowedGatewayHosts,
         sessionId: String(session.runnerSessionId || payload.sid),
         generation: descriptor.generation,
         bootId: String(session.agentRuntimeBootInstanceId),
-        validUntil: Math.min(time + ROUTE_TTL_MS, payload.exp * 1000),
+        validUntil: Math.min(time + REMOTE_ROUTE_TTL_MS, payload.exp * 1000),
       };
     });
     const addresses = await resolveAllowedAddresses(normalizeHostAddress(route.sshAddress), {resolveHost});

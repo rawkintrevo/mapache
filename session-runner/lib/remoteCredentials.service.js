@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 
 const TOKEN_AUDIENCE = "remote-credentials";
-const TOKEN_TTL_SECONDS = 5 * 60;
+const TOKEN_TTL_SECONDS = 6 * 60;
 const REFRESH_MARGIN_MS = 30 * 1000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const SAFE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;

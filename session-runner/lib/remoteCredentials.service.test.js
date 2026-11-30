@@ -52,6 +52,10 @@ test("materializes owner-scoped credentials and MCP config without a Firebase se
     assert.deepEqual(JSON.parse(config.mcpConfigRaw), result.mcpConfig);
     assert.equal(calls.length, 1);
     assert.match(calls[0].options.headers.authorization, /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    const encoded = calls[0].options.headers.authorization.slice("Bearer ".length).split(".")[0];
+    const claims = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    assert.equal(claims.exp * 1000, NOW + 360000);
+    assert.equal(claims.iat * 1000, NOW);
     assert.deepEqual(JSON.parse(calls[0].options.body), {});
   } finally {
     if (originalApiUrl === undefined) delete process.env.REMOTE_TEST_API_URL;
