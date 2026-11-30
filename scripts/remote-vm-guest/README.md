@@ -72,3 +72,24 @@ Building requires `qemu-img`, `virt-customize`, a libvirt-capable host, and a
 guest with KVM access. A host without `/dev/kvm` can inspect or prepare an image
 but cannot provide the isolated boot/persistence proof; that proof belongs to
 the rollout issue (#643).
+
+
+## Verify five-minute authorization in the built image
+
+Before installing v7, boot a disposable overlay with a synthetic guest-local
+credential broker and observe a real five-minute renewal:
+
+```bash
+python3 scripts/remote-vm-guest/verify-auth-image.py \
+  --image /path/to/ubuntu-24.04-v7.qcow2 \
+  --evidence /tmp/mapache-auth-image-serial.log
+```
+
+The verifier needs system-libvirt access, a readable base image, the managed
+network, and 2 GiB of spare RAM. It checks the installed guest credential token
+lifetime, absence of five-second polling, admission beyond the old 15-second
+limit, and successful renewal after five minutes. It removes its own disposable
+domain and overlay afterward. The base is never booted writable. This is a real
+KVM/runtime timing check with synthetic credentials, not browser or production
+broker QA. No existing VM needs to stop for this check or for installing a new
+base image beside its predecessors.
