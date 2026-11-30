@@ -1,5 +1,9 @@
 "use strict";
 
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+// Leave time for the bounded broker request before admission expires.
+const ADMISSION_TTL_MS = REFRESH_INTERVAL_MS + 30_000;
+
 // The remote host runs one retained guest per workspace. Its lifecycle-issued
 // boot identity is revalidated by the broker; no cloud credential enters it.
 function createRemoteWorkspaceAuthority({config, remoteCredentials, onLost, logger = console,
@@ -37,7 +41,7 @@ function createRemoteWorkspaceAuthority({config, remoteCredentials, onLost, logg
       try {
         if (!config.agentRuntimeBootInstanceId || !remoteCredentials?.enabled()) throw error();
         const result = await remoteCredentials.materialize({force: true});
-        const until = Math.min(Date.parse(result?.expiresAt), now() + 15000);
+        const until = Math.min(Date.parse(result?.expiresAt), now() + ADMISSION_TTL_MS);
         if (attempt !== epoch || !Number.isFinite(until) || until <= now() ||
             String(result.generation) !== String(config.agentRuntimeGeneration)) throw error();
         expiresAt = until;
@@ -56,7 +60,7 @@ function createRemoteWorkspaceAuthority({config, remoteCredentials, onLost, logg
   async function acquire() {
     await refresh();
     clearIntervalFn(interval);
-    interval = setIntervalFn(() => { void refresh().catch(() => {}); }, 5000);
+    interval = setIntervalFn(() => { void refresh().catch(() => {}); }, REFRESH_INTERVAL_MS);
     interval?.unref?.();
     return status();
   }

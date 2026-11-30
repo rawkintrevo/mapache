@@ -126,7 +126,7 @@ test("remote resolution is owner and generation fenced and returns only the SSH 
     bootId: "boot-1",
     validUntil: result.validUntil,
   });
-  assert.ok(result.validUntil <= Date.now() + 10_000);
+  assert.ok(result.validUntil <= Date.now() + 30_000);
   const directory = await fs.mkdtemp(`${os.tmpdir()}/mapache-gateway-key-test-`);
   try {
     const key = `${directory}/key`;
@@ -210,4 +210,14 @@ test("stopping or deleting a guest closes the route instead of implying host los
   await assert.rejects(f.call());
   f.advance(60_000);
   await assert.rejects(f.call());
+});
+
+test("remote route allows five-minute renewal but never exceeds browser token expiry", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const result = await f.call({token: f.token({exp: Math.floor(start / 1000) + 3600})});
+  assert.ok(result.validUntil >= start + 329000);
+  assert.ok(result.validUntil <= start + 330000);
+  const exp = Math.floor(start / 1000) + 20;
+  assert.equal((await f.call({token: f.token({exp})})).validUntil, exp * 1000);
 });

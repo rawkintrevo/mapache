@@ -99,7 +99,7 @@ function createGateway({resolve, request = http.request, transportFactory = crea
         } catch {
           close();
         }
-      }, Math.min(5000, Math.max(1, Math.floor(remaining / 2))));
+      }, renewalDelay(target, remaining));
       renewTimer.unref?.();
     };
     guard(target);
@@ -237,9 +237,15 @@ function forwardedHeaders(req, token, target, websocket = false, shutdownToken =
   return headers;
 }
 
+// Short leases (including old resolvers and expiring browser tokens) renew sooner.
+function renewalDelay(target, remaining) {
+  const interval = target.transport === "ssh" ? 5 * 60 * 1000 : 5000;
+  return Math.min(interval, Math.max(1, Math.floor(remaining / 2), remaining - 10_000));
+}
+
 function validateTarget(target) {
   if (!target || !Number.isSafeInteger(Number(target.generation)) || !target.sessionId || !target.bootId ||
-      !(Number(target.validUntil) > Date.now()) || Number(target.validUntil) > Date.now() + 15_000) throw new Error("invalid_target");
+      !(Number(target.validUntil) > Date.now()) || Number(target.validUntil) > Date.now() + (target.transport === "ssh" ? 330_000 : 15_000)) throw new Error("invalid_target");
   if (target.transport === "direct") {
     if (!isComputeAddress(target.address) || Number(target.port) !== 8080) throw new Error("invalid_target");
     return;
@@ -306,5 +312,6 @@ module.exports = {
   authorizationInput,
   createGateway,
   sameAuthority,
+  renewalDelay,
   validateTarget,
 };
