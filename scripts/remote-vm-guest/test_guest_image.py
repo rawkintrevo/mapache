@@ -40,7 +40,7 @@ class GuestImageTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), str(expected))
 
     def test_manifest_pins_guest_contract(self):
-        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v5")
+        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v7")
         self.assertEqual(self.manifest["runtime"]["source"], "session-runner/Dockerfile.remote-vm-runner")
         self.assertEqual(self.manifest["runtime"]["sourceVariant"], "remote-vm-runner")
         self.assertEqual(self.manifest["resources"], {

@@ -145,9 +145,9 @@ isolated KVM canary, Chrome, Xvfb, x11vnc and Openbox together used about
 470 MiB of proportional memory with one local form open. This is an idle
 measurement. Browsing workload and tab count affect memory use.
 
-Install v5 beside earlier images and update the managed helper. On start,
+Install v7 beside earlier images and update the managed helper. On start,
 the helper inspects the running domain's actual QCOW2 backing image. Only
-a v4- or v5-backed guest receives a viewer URL. Earlier disks can continue using
+a v4-, v5- or v7-backed guest receives a viewer URL. Earlier disks can continue using
 pi-web-ui. Deploy the API, provisioning worker and remote operation reconciler
 together, plus Hosting for the viewer control. The SSH gateway needs no update.
 See [host setup](./guides/remote-vm-host-setup.md) for installation.
@@ -436,7 +436,7 @@ remote-operation workers together; existing Cloud Run runners do not need
 new revisions. Live guest boot and broker readiness remain the rollout gate.
 
 The checked-in `scripts/remote-vm-guest/manifest.json` defines guest image
-`ubuntu-24.04-v5`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
+`ubuntu-24.04-v7`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
 thin-provisioned QCOW2 disk. `build-image.py` verifies the dated Ubuntu cloud
 image SHA-256 before producing a standalone QCOW2, validates an immutable
 `remote-vm-runner` payload, and records a sidecar manifest with the base,
@@ -444,11 +444,11 @@ upstream digest, guest overlay, payload and output hashes. The VM packaging
 entry point requires a content-addressed `remote-vm-runner` image; mutable tags
 are not accepted.
 
-`prepare-repaired-vm-payload.sh` is the v5 packaging entry point. It calls the
+`prepare-repaired-vm-payload.sh` is the v7 packaging entry point. It calls the
 immutable extraction command and overlays only the committed #682 guest files,
 recording their source commit and individual hashes in `payload.json`. No
-upstream runner release is rebuilt for this repair. v5 is installed alongside
-earlier versions: the provider default is v5 for newly created workspaces,
+upstream runner release is rebuilt for this repair. v7 is installed alongside
+earlier versions: the provider default is v7 for newly created workspaces,
 while existing descriptors and retained disks are never silently rebased.
 
 The payload reuses the pinned `pi-web-ui-v1` runtime and session runner, so the
@@ -769,3 +769,26 @@ backed-up guest maintenance window, then start through Mapache. New images use
 the updated source through the existing VM payload preparation workflow. Never
 overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
 session runners do not need a new revision; the gateway does.
+
+
+### v7 default guest image (#746)
+
+New remote VMs use `ubuntu-24.04-v7`, containing the five-minute authorization
+renewal from #743 and the current minimal interactive Bash home-path rule.
+Version v6 is not reused because its previous rollout was reverted. The host
+helper keeps recognizing v4/v5 backing images for retained guests, and the
+backend accepts v7 inspection results for Chrome capability detection.
+
+The manifest, host helper default and backend default must move together.
+Build with the existing immutable remote-runner payload workflow, recording the
+source image digest, committed overlay hashes and final image checksum. Install
+v7 beside v5 before updating the host helper. Merging code or deploying Functions
+alone does not install an image on the remote host. Existing guests retain their
+original backing image and require a separate explicit runtime update.
+
+Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
+`resizeQueuedSession`, `vmGatewayResolve_v2` and `remoteVmCredentials_v2` for the
+shared provider/default and inspection changes. Standard Cloud Run session
+runners need no new revision; the gateway renewal revision from #743 is already
+compatible. Rollback restores the previous helper/default for future creation;
+keep all image files referenced by existing overlays.

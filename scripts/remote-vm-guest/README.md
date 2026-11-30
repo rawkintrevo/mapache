@@ -1,6 +1,6 @@
 # Versioned remote VM guest image
 
-`manifest.json` is the v5 guest contract for the remote-libvirt provider:
+`manifest.json` is the v7 guest contract for the remote-libvirt provider:
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
 The base image is a dated Ubuntu release artifact with a checked-in SHA-256;
 the builder refuses a changed or unverified base image.
@@ -36,7 +36,7 @@ scripts/remote-vm-guest/prepare-repaired-vm-payload.sh \
 scripts/remote-vm-guest/build-image.py \
   --base-image /var/tmp/ubuntu-24.04-server-cloudimg-amd64.img \
   --payload /tmp/mapache-guest-payload \
-  --output /var/lib/mapache-vm/images/ubuntu-24.04-v5.qcow2
+  --output /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
 ```
 
 The resulting image contains no owner, host, Firebase, model-provider, or SSH
@@ -65,10 +65,32 @@ host usage grows with writes. The builder records the base hash, upstream
 runtime digest, overlay source commit and file hashes, payload hash, output
 image checksum, virtual size, and image version in `<output>.manifest.json` for
 lifecycle and upgrade checks. Changing `imageVersion` affects new workspaces
-only. Keep existing backing images in place. Install v5 alongside earlier
+only. Keep existing backing images in place. Install v7 alongside earlier
 versions and use an explicit later migration operation if one is ever approved.
 
 Building requires `qemu-img`, `virt-customize`, a libvirt-capable host, and a
 guest with KVM access. A host without `/dev/kvm` can inspect or prepare an image
 but cannot provide the isolated boot/persistence proof; that proof belongs to
 the rollout issue (#643).
+
+
+## Verify five-minute authorization in the built image
+
+Before installing v7, boot a disposable overlay with a synthetic guest-local
+credential broker and observe a real five-minute renewal:
+
+```bash
+python3 scripts/remote-vm-guest/verify-auth-image.py \
+  --image /path/to/ubuntu-24.04-v7.qcow2 \
+  --evidence /tmp/mapache-auth-image-serial.log
+```
+
+The verifier needs system-libvirt access, `virt-cat` with a working libguestfs
+appliance, a readable base image, the managed network, and 2 GiB of spare RAM.
+It saves the probe output beside the serial log with a `.result.txt` suffix. It checks the installed guest credential token
+lifetime, absence of five-second polling, admission beyond the old 15-second
+limit, and successful renewal after five minutes. It removes its own disposable
+domain and overlay afterward. The base is never booted writable. This is a real
+KVM/runtime timing check with synthetic credentials, not browser or production
+broker QA. No existing VM needs to stop for this check or for installing a new
+base image beside its predecessors.
