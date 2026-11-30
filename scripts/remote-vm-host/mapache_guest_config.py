@@ -9,6 +9,15 @@ import re
 import subprocess
 import tempfile
 
+# Kept inline because the installed host module is standalone; tests enforce
+# equality with the guest image shell file.
+INTERACTIVE_HOME = """# pi-web-ui canonicalizes terminal cwd. Restore the login spelling only when
+# already at home; never move a terminal out of a selected project.
+if [[ $- == *i* && ${HOME:-} == /home/mapache && . -ef "$HOME" ]]; then
+  cd -L -- "$HOME"
+fi
+"""
+
 MAX_CONFIG_BYTES = 16384
 FIELDS = {
     "OWNER_UID", "WORKSPACE_ID", "SESSION_ID", "MAPACHE_AGENT_RUNTIME_GENERATION",
@@ -92,6 +101,7 @@ def cloud_config(config):
     return "#cloud-config\n" + json.dumps({
         "ssh_pwauth": False,
         "write_files": [
+            file("/etc/mapache-vm/interactive-home.sh", INTERACTIVE_HOME, "0644"),
             file("/etc/sudoers.d/mapache-workspace", "mapache ALL=(root) NOPASSWD: ALL\n", "0440"),
             # PrivateDevices and RestrictAddressFamilies also imply NoNewPrivileges for User=mapache.
             file("/etc/systemd/system/mapache-guest.service.d/sudo.conf",
@@ -102,7 +112,9 @@ def cloud_config(config):
             file("/etc/systemd/system/mapache-guest.service.d/network.conf",
                  "[Unit]\nRequires=mapache-guest-network.service\nAfter=mapache-guest-network.service\n", "0644"),
         ],
-        "runcmd": [["systemctl", "daemon-reload"],
+        "runcmd": [["bash", "-c", 'grep -Fxq "$1" "$2" || printf "\\n%s\\n" "$1" >> "$2"',
+                    "mapache-shell-setup", ". /etc/mapache-vm/interactive-home.sh", "/etc/bash.bashrc"],
+                   ["systemctl", "daemon-reload"],
                    ["systemctl", "enable", "mapache-guest-network.service"],
                    ["systemctl", "restart", "mapache-guest-network.service"],
                    ["systemctl", "restart", "mapache-guest.service"]],

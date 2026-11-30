@@ -20,6 +20,21 @@ def configuration():
 
 
 class GuestConfigTests(unittest.TestCase):
+    def test_shell_setup_is_idempotent_and_matches_tested_guest_rule(self):
+        document = json.loads(cloud_config(configuration()).split("\n", 1)[1])
+        file = next(f for f in document["write_files"] if f["path"] == "/etc/mapache-vm/interactive-home.sh")
+        expected = (Path(__file__).parent.parent / "remote-vm-guest/interactive-home.sh").read_bytes()
+        self.assertEqual(base64.b64decode(file["content"]), expected)
+        self.assertEqual((file["owner"], file["permissions"]), ("root:root", "0644"))
+        command = document["runcmd"][0]
+        self.assertEqual(command[-1], "/etc/bash.bashrc")
+        with tempfile.TemporaryDirectory() as directory:
+            bashrc = Path(directory) / "bashrc"
+            bashrc.write_text("# existing configuration")
+            for _ in range(2):
+                subprocess.run([*command[:-1], str(bashrc)], check=True)
+            self.assertEqual(bashrc.read_text(), "# existing configuration\n. /etc/mapache-vm/interactive-home.sh\n")
+
     def test_boot_network_script_selects_private_ip_and_replaces_stale_address(self):
         for address in ("192.168.250.2", "192.168.250.3", "192.168.250.254"):
             with tempfile.TemporaryDirectory() as directory:
