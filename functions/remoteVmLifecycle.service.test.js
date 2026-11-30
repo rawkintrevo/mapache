@@ -144,6 +144,7 @@ test("duplicate start requests converge on one retained guest and reservation", 
   const savedSession = (await fixtureValue.db.collection("workspaces").doc("workspace-1").collection("sessions").doc("session-1").get()).data();
   assert.equal(savedSession.agentRuntimeBootInstanceId, first.bootId);
   const savedOperation = (await fixtureValue.db.collection("remoteVmOperations").doc(first.id).get()).data();
+  assert.equal(savedOperation.imageVersion, "ubuntu-24.04-v6");
   assert.equal(JSON.stringify(savedOperation).includes(fixtureValue.session.browserAccessTokenSecret), false);
   const savedHost = (await fixtureValue.db.collection("remoteHosts").doc("host-1").get()).data();
   assert.equal(savedHost.remoteVmReservations.entries.length, 1);
@@ -240,6 +241,23 @@ test("provisioning completion publishes the gateway and runtime-ready state", as
     else process.env.VM_WORKSPACE_GATEWAY_HOSTS = originalGatewayHosts;
   }
 });
+
+for (const guestImageVersion of ["ubuntu-24.04-v5", "ubuntu-24.04-v6"]) {
+  test(`provisioning recognizes the host's ${guestImageVersion} result`, async () => {
+    const value = fixture();
+    await seed(value);
+    const host = fakeHost({start: ({guest, guests}) => {
+      const running = {...guests.get(guest.guestName), state: "running", guestImageVersion, guestIp: "192.168.250.42"};
+      guests.set(guest.guestName, running);
+      return running;
+    }});
+    const service = createRemoteVmLifecycleService({db: value.db, hostOperation: host.operation});
+    const ref = value.db.collection("workspaces").doc("workspace-1").collection("sessions").doc("session-1");
+    const completed = await service.provisionSessionService(value.workspace, ref, value.session);
+    assert.equal(completed.capabilities.chrome, true);
+    assert.equal((await ref.get()).data().runtimeProvider.guestImageVersion, guestImageVersion);
+  });
+}
 
 test("wrong-owner session cannot configure a guest", async () => {
   const fixtureValue = fixture();

@@ -1,11 +1,11 @@
 # Versioned remote VM guest image
 
-`manifest.json` is the v6 candidate guest contract for the remote-libvirt provider:
+`manifest.json` is the v6 guest contract for the remote-libvirt provider:
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
 The base image is a dated Ubuntu release artifact with a checked-in SHA-256;
 the builder refuses a changed or unverified base image.
-Build v6 side by side with v5 for a disposable boot test. The production host
-and provisioning defaults remain on v5 until the candidate passes.
+Stage v6 alongside v5 before activating the updated host helper and backend.
+Verify a newly created workspace reports v6 before declaring rollout complete.
 
 The guest payload is extracted from an immutable `remote-vm-runner` image. That
 image is built by `session-runner/Dockerfile.remote-vm-runner` and uses the
@@ -67,7 +67,7 @@ host usage grows with writes. The builder records the base hash, upstream
 runtime digest, overlay source commit and file hashes, payload hash, output
 image checksum, virtual size, and image version in `<output>.manifest.json` for
 lifecycle and upgrade checks. Changing `imageVersion` affects new workspaces
-only. Keep existing backing images in place. Install v5 alongside earlier
+only. Keep existing backing images in place. Install v6 alongside earlier
 versions and use an explicit later migration operation if one is ever approved.
 
 Building requires `qemu-img`, `virt-customize`, a libvirt-capable host, and a
