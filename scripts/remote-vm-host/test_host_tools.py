@@ -12,6 +12,7 @@ import os
 import shutil
 import io
 import json
+import hashlib
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack
 from functools import partial
@@ -100,6 +101,74 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(release["imageVersion"], "ubuntu-24.04-v7")
         self.assertEqual(helper.image_path_for_release(release), helper.IMAGE_DIR / "ubuntu-24.04-v7.qcow2")
         self.assertEqual(helper.image_version_for_path(helper.IMAGE_DIR / "ubuntu-24.04-v6.qcow2"), "ubuntu-24.04-v6")
+
+    def test_inventory_lists_latest_eligible_releases_and_marks_missing_stable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = json.loads((ROOT / "release-catalog.json").read_text())
+            catalog["stableRelease"] = "v7"
+            catalog["releases"]["v6"]["selectableForNewWorkspaces"] = True
+            catalog["releases"]["v6"]["capabilities"]["npm"] = False
+            (root / "release-catalog.json").write_text(json.dumps(catalog))
+            image_dir = root / "images"
+            image_dir.mkdir()
+            for tag in ("v4", "v5"):
+                release = catalog["releases"][tag]
+                content = tag.encode()
+                image_path = image_dir / release["fileName"]
+                image_path.write_bytes(content)
+                (image_dir / f"{image_path.name}.manifest.json").write_text(json.dumps({
+                    "releaseTag": tag,
+                    "imageVersion": release["imageVersion"],
+                    "imageSha256": hashlib.sha256(content).hexdigest(),
+                }))
+            with patch.object(helper, "RELEASE_CATALOG_PATH", root / "release-catalog.json"), patch.object(helper, "IMAGE_DIR", image_dir):
+                inventory = helper.guest_image_inventory()
+            self.assertEqual([entry["releaseTag"] for entry in inventory["releases"]], ["v7", "v5", "v4"])
+            self.assertFalse(inventory["releases"][0]["available"])
+            self.assertEqual([entry["available"] for entry in inventory["releases"][1:]], [True, True])
+
+    def test_create_uses_the_pinned_release_and_rejects_a_conflicting_existing_disk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image_dir = root / "images"
+            disk_dir = root / "disks"
+            image_dir.mkdir()
+            disk_dir.mkdir()
+            catalog = json.loads((ROOT / "release-catalog.json").read_text())
+            release = catalog["releases"]["v5"]
+            image = image_dir / release["fileName"]
+            image.write_bytes(b"verified image")
+            catalog_path = root / "release-catalog.json"
+            catalog_path.write_text(json.dumps(catalog))
+            digest = "a" * 64
+            selection = {"imageRelease": "v5", "imageSha256": digest}
+            commands = []
+
+            def runner(command, **kwargs):
+                commands.append(command)
+                if command[0] == "qemu-img":
+                    Path(command[-2]).touch()
+                return SimpleNamespace(returncode=0, stdout="")
+
+            with patch.object(helper, "RELEASE_CATALOG_PATH", catalog_path), patch.object(helper, "IMAGE_DIR", image_dir), \
+                    patch.object(helper, "DISK_DIR", disk_dir), patch.object(helper, "release_available", return_value={"imageSha256": digest}), \
+                    patch.object(helper, "inspect_guest", side_effect=[{"exists": False}, {
+                        "exists": True, "guestImageRelease": "v5", "guestImageSha256": digest,
+                    }]):
+                result = helper.create_guest("mapache-ws-pinned", selection, runner=runner)
+            self.assertEqual(result["guestImageRelease"], "v5")
+            create_command = next(command for command in commands if command[0] == "qemu-img")
+            self.assertIn(str(image), create_command)
+            self.assertNotIn(str(image_dir / "ubuntu-24.04-v7.qcow2"), create_command)
+
+            (disk_dir / "mapache-ws-conflict.qcow2").touch()
+            with patch.object(helper, "RELEASE_CATALOG_PATH", catalog_path), patch.object(helper, "IMAGE_DIR", image_dir), \
+                    patch.object(helper, "DISK_DIR", disk_dir), patch.object(helper, "release_available", return_value={"imageSha256": digest}), \
+                    patch.object(helper, "inspect_guest", return_value={"exists": False,
+                        "guestImageRelease": "v7", "guestImageSha256": "b" * 64}):
+                with self.assertRaisesRegex(ValueError, "different image release"):
+                    helper.create_guest("mapache-ws-conflict", selection, runner=runner)
 
     def test_status_checks_network_and_base_image_before_admitting_host(self):
         for active, readable, expected in [(False, True, False), (True, False, False), (True, True, True)]:

@@ -279,6 +279,7 @@ function createRemoteVmLifecycleService(dependencies = {}) {
         imageName: descriptor.guestImageName || REMOTE_GUEST_IMAGE_NAME,
         imageRelease: descriptor.guestImageRelease || REMOTE_GUEST_RELEASE,
         imageVersion: descriptor.guestImageVersion || REMOTE_GUEST_IMAGE_VERSION,
+        imageSha256: descriptor.guestImageSha256 || null,
         providerGeneration: descriptor.generation,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -329,6 +330,13 @@ function createRemoteVmLifecycleService(dependencies = {}) {
           observed = normalizeObserved(await performHostOperation(context, "create"), context.descriptor);
         }
         if (!observed.exists) throw lifecycleError("remote_vm_create_unverified");
+        if (context.descriptor.guestImageSha256 &&
+            (observed.guestImageName !== context.descriptor.guestImageName ||
+             observed.guestImageRelease !== context.descriptor.guestImageRelease ||
+             observed.guestImageVersion !== context.descriptor.guestImageVersion ||
+             observed.guestImageSha256 !== context.descriptor.guestImageSha256)) {
+          throw lifecycleError("remote_vm_image_identity_mismatch");
+        }
         if (!matchesResources(observed, desired)) {
           if (observed.state !== "stopped") throw lifecycleError("remote_vm_stop_before_resize");
           observed = normalizeObserved(await performHostOperation(context, "resize"), context.descriptor);
@@ -437,6 +445,7 @@ function createRemoteVmLifecycleService(dependencies = {}) {
         imageName: context.descriptor.guestImageName,
         imageRelease: context.descriptor.guestImageRelease,
         imageVersion: context.descriptor.guestImageVersion,
+        imageSha256: context.descriptor.guestImageSha256,
         resources: context.descriptor.guestResources,
       },
     }, dependencies);
@@ -448,7 +457,12 @@ function createRemoteVmLifecycleService(dependencies = {}) {
     try {
       const observed = normalizeObserved(await performHostOperation(context, "inspect"), context.descriptor);
       if (operation.kind === "create" || operation.kind === "start") {
-        return observed.exists && observed.state === "running" && observed.guestIp &&
+        const imageMatches = !context.descriptor.guestImageSha256 ||
+          (observed.guestImageName === context.descriptor.guestImageName &&
+           observed.guestImageRelease === context.descriptor.guestImageRelease &&
+           observed.guestImageVersion === context.descriptor.guestImageVersion &&
+           observed.guestImageSha256 === context.descriptor.guestImageSha256);
+        return imageMatches && observed.exists && observed.state === "running" && observed.guestIp &&
           matchesResources(observed, context.descriptor.guestResources) && observed.configurationId === context.configurationId ? observed : null;
       }
       if (operation.kind === "stop") return observed.exists && observed.state === "stopped" ? observed : null;
@@ -519,6 +533,7 @@ function createRemoteVmLifecycleService(dependencies = {}) {
             guestImageName: observed.guestImageName || context.descriptor.guestImageName,
             guestImageRelease: observed.guestImageRelease || context.descriptor.guestImageRelease,
             guestImageVersion: observed.guestImageVersion || context.descriptor.guestImageVersion,
+            guestImageSha256: observed.guestImageSha256 || context.descriptor.guestImageSha256,
             state: targetState, guestIp: observed.guestIp || context.descriptor.guestIp},
           runtimeProviderState: targetState,
           runtimeProviderOperationId: ref.id,
@@ -785,7 +800,8 @@ function normalizeObserved(value, descriptor) {
     exists: value.exists !== false,
     guestImageName: value.guestImageName === "mapache-remote-guest" ? value.guestImageName : null,
     guestImageRelease: /^[a-z0-9][a-z0-9._-]{0,63}$/.test(String(value.guestImageRelease || "")) ? value.guestImageRelease : null,
-    guestImageVersion: /^ubuntu-24\.04-v[4567]$/.test(String(value.guestImageVersion || "")) ? value.guestImageVersion : null,
+    guestImageVersion: /^ubuntu-24\.04-v[0-9]+$/.test(String(value.guestImageVersion || "")) ? value.guestImageVersion : null,
+    guestImageSha256: /^[0-9a-f]{64}$/.test(String(value.guestImageSha256 || "")) ? value.guestImageSha256 : null,
     supportsResize: value.supportsResize === true,
     vcpus: value.vcpus ?? null,
     memoryMiB: value.memoryMiB ?? null,
@@ -828,7 +844,7 @@ async function defaultHostOperation({action, host, privateKey, guest, configurat
   if (!host?.address || !host?.hostKeyFingerprint) throw lifecycleError("remote_host_trust_incomplete");
   try {
     const addresses = await resolveAllowedAddresses(host.address);
-    return await runRemoteHostCommand({host, addresses, privateKey, action, guestName: guest?.guestName, configuration,
+    return await runRemoteHostCommand({host, addresses, privateKey, action, guestName: guest?.guestName, configuration, guest,
       ...(action === "resize" ? {resources: {vcpus: guest.resources.vcpus, memoryMiB: guest.resources.memoryMiB}} : {})});
   } catch (error) {
     throw lifecycleError(error?.publicMessage || "remote_vm_transport_unavailable");

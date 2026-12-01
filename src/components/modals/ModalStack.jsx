@@ -21,14 +21,13 @@ export function ModalStack(props) {
         <WorkspaceModal
           repoPicker={state.repoPicker}
           environmentEntries={state.piAuth.environmentEntries}
+          createError={state.error}
           onClose={modals.closeWorkspaceModal}
           onConnectGithub={github.connectGithub}
-          onCreateWorkspace={(payload) => {
-            workspaces.createWorkspace(payload);
-            modals.closeWorkspaceModal();
-          }}
+          onCreateWorkspace={workspaces.createWorkspace}
           onLoadConnectedRepos={github.loadConnectedRepos}
           onLoadRemoteHosts={remoteHosts.load}
+          onRefreshRemoteHostImages={remoteHosts.testHost}
           onShowRemoteHosts={() => {
             modals.closeWorkspaceModal();
             void app.showRemoteHosts();

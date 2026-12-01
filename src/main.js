@@ -469,8 +469,10 @@ async function runBusy(task, message = "Working...", operationKey = "global") {
   render();
   try {
     await task();
+    return true;
   } catch (error) {
     dispatch({type: APP_ACTIONS.SET_ERROR, error: friendlyGlobalError(error)});
+    return false;
   } finally {
     dispatch({type: APP_ACTIONS.END_OPERATION, key: operationKey});
     render();

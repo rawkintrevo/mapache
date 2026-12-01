@@ -169,9 +169,12 @@ sudo python3 scripts/remote-vm-host/update.py
 ```
 
 The updater only manages `/usr/local/libexec/mapache-vm-helper` and
-`/usr/local/libexec/mapache_guest_config.py`. It validates Python syntax, saves
-replaced files in a private backup, and reports readiness using the existing
-installer check. Keep the reported backup ID for an explicit rollback:
+`/usr/local/libexec/mapache_guest_config.py`, plus the release catalog at
+`/etc/mapache-vm/release-catalog.json`. It validates Python syntax, safely
+replaces the catalog with the helper, saves changed files in a private backup,
+and reports readiness using the existing installer check. It does not download,
+replace, or remove QCOW2 images. Keep the reported backup ID for an explicit
+rollback:
 
 ```bash
 sudo python3 scripts/remote-vm-host/update.py --rollback BACKUP_ID
@@ -184,6 +187,11 @@ existing guests are not retroactively changed. A failed readiness check can
 reflect an existing host problem: inspect the report rather than assuming a
 configuration rollback will repair libvirt or networking.
 
-Image upgrades are a separate operator action. If a release changes the helper's
-default image version, stage that image before updating the helper; configuration
-updates never download or activate image files themselves.
+For workspace image selection, stage a new compatible QCOW2 and its
+`<filename>.manifest.json` beside the existing images before updating the helper
+and catalog. The catalog controls which installed releases can be selected for
+new workspaces; the helper verifies the selected file checksum before creating
+an overlay. Re-test the host connection in Mapache to refresh the inventory.
+Never replace or delete a base file referenced by an existing overlay. Use the
+reported updater backup ID to restore the previous helper and catalog selector
+if rollback is needed.

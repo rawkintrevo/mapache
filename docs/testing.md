@@ -142,6 +142,9 @@ Run slower checks when a change touches the related subsystem:
   requires the pinned Ubuntu artifact, an immutable `gcp-runner` payload,
   `qemu-img`, and `virt-customize`; an isolated KVM boot/readiness/reboot proof
   is reserved for the #643 rollout gate.
+- Remote VM image selection: run `e2e/qa/cases/remote-vm-image-selection.json`
+  against a ready owner host with at least one installed non-default compatible
+  release, then run the live canary with that same release before rollout.
 - Remote-libvirt lifecycle changes: run
   `node --test functions/remoteVmLifecycle.service.test.js
   functions/runtimeProvider.helpers.test.js functions/runtimeProvider.service.test.js`,

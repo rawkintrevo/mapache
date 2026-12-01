@@ -795,3 +795,32 @@ Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
 shared provider/default and inspection changes. Standard Cloud Run session
 runners need no new revision; the gateway renewal revision from #743 is already
 compatible. Keep all image files referenced by existing overlays.
+
+### Workspace image selection (#750)
+
+The creation modal lists up to the three newest selectable releases present on
+the ready host, with the stable release included when eligible. The host helper
+reports this inventory from `/etc/mapache-vm/release-catalog.json`; each option
+must have a matching QCOW2 file and build manifest. Reverted v6 remains
+inspection/retention metadata and is not selectable for new guests. The UI
+defaults to the installed stable release; if it is missing, the owner must
+choose another available release.
+
+The request carries only a release tag. Workspace admission resolves that tag
+against the owner's last tested host inventory and persists the concrete image
+name, release, Ubuntu image version, and SHA-256 in the runtime descriptor and
+operation. The helper rechecks the image bytes against the build manifest and
+requested digest before creating a QCOW2 overlay. It never substitutes the
+host's current stable release. Retries, starts, and lost-response recovery keep
+the persisted image identity. Existing descriptors without a digest retain
+their legacy reader path, and existing overlays keep their original backing
+file. Image identity is shown read-only in workspace details; changing it on an
+existing disk is not supported.
+
+After staging an already-built compatible image beside the existing QCOW2
+files, run the routine host updater to install the matching helper and release
+catalog together. It does not download images or replace any QCOW2 file. Test
+the host connection again to refresh its owner-scoped image inventory. If an
+image disappears or its checksum changes after the UI loads, creation fails
+without fallback. Rollback the catalog/helper together and keep every base file
+referenced by a retained overlay.

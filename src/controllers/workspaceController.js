@@ -11,6 +11,7 @@ export function normalizeCreateWorkspaceSource(payload = {}) {
       ...source,
       type: "remote-libvirt",
       hostId: source.hostId || payload.hostId || "",
+      ...(source.guestImageRelease ? {guestImageRelease: source.guestImageRelease} : {}),
     };
   }
   if (sourceType !== "github") {
@@ -59,7 +60,7 @@ export function createWorkspaceController({
   }
 
   async function createWorkspace(payload) {
-    await runBusy(async () => {
+    return runBusy(async () => {
       let data;
       try {
         const request = {

@@ -167,7 +167,13 @@ async function testCreateRemoteWorkspaceValidatesResourcesOnCreateAndEdit() {
       getRemoteHost: async (uid, hostId) => {
         assert.strictEqual(uid, "user-1");
         assert.strictEqual(hostId, "host-1");
-        return {hostId, ready: true};
+        return {hostId, ready: true, guestImageSelectionSupported: true, guestImageName: "mapache-remote-guest",
+          guestImageStableRelease: "v7", guestImages: [
+            {releaseTag: "v7", imageVersion: "ubuntu-24.04-v7", selectable: true, available: true,
+              imageSha256: "a".repeat(64), selectionOrder: 70, capabilities: {terminal: true, chrome: true, npm: true}},
+            {releaseTag: "v5", imageVersion: "ubuntu-24.04-v5", selectable: true, available: true,
+              imageSha256: "b".repeat(64), selectionOrder: 50, capabilities: {terminal: true, chrome: true, npm: true}},
+          ]};
       },
     },
     runtimeProviderEnabled: () => true,
@@ -177,7 +183,7 @@ async function testCreateRemoteWorkspaceValidatesResourcesOnCreateAndEdit() {
   const service = createWorkspaceService(dependencies);
   const created = await service.createWorkspace("user-1", {
     name: "Remote guest",
-    source: {type: "remote-vm", hostId: "host-1"},
+    source: {type: "remote-vm", hostId: "host-1", guestImageRelease: "v5"},
     resources: {cpu: "1", memory: "2Gi"},
   });
 
@@ -187,6 +193,10 @@ async function testCreateRemoteWorkspaceValidatesResourcesOnCreateAndEdit() {
   assert.equal(created.runtimeBackend, REMOTE_LIBVIRT_BACKEND);
   assert.equal(created.runtimeProvider.backend, REMOTE_LIBVIRT_BACKEND);
   assert.equal(created.runtimeProvider.hostId, "host-1");
+  assert.equal(created.source.guestImageRelease, "v5");
+  assert.equal(created.runtimeProvider.guestImageRelease, "v5");
+  assert.equal(created.runtimeProvider.guestImageVersion, "ubuntu-24.04-v5");
+  assert.equal(created.runtimeProvider.guestImageSha256, "b".repeat(64));
   assert.equal(updates.length, 1);
   const rename = (resources) => service.renameWorkspace("user-1", workspaceRef.id, {name: "Resized", resources});
   await assert.rejects(rename({cpu: "0", memory: "2Gi"}), /invalid_remote_vm_resources/);
@@ -195,6 +205,22 @@ async function testCreateRemoteWorkspaceValidatesResourcesOnCreateAndEdit() {
   const edited = await rename({cpu: "3", memory: "4Gi"});
   assert.deepEqual(edited.resources, {cpu: "3", memory: "4Gi"});
   assert.equal(edited.runtimeProvider.guestResources.vcpus, 1);
+
+  const defaultImage = await normalizeWorkspaceSourcePayload("user-1", {source: {type: "remote-libvirt", hostId: "host-1"}}, dependencies);
+  assert.equal(defaultImage.guestImageRelease, "v7");
+  await assert.rejects(normalizeWorkspaceSourcePayload("user-1", {source: {
+    type: "remote-libvirt", hostId: "host-1", guestImageRelease: "v6",
+  }}, dependencies), /remote_vm_image_release_invalid/);
+  const getRemoteHost = dependencies.remoteHostService.getRemoteHost;
+  dependencies.remoteHostService.getRemoteHost = async (...args) => {
+    const host = await getRemoteHost(...args);
+    return {...host, guestImages: host.guestImages.map((image) => image.releaseTag === "v5" ?
+      {...image, capabilities: {...image.capabilities, npm: false}} : image)};
+  };
+  await assert.rejects(normalizeWorkspaceSourcePayload("user-1", {source: {
+    type: "remote-libvirt", hostId: "host-1", guestImageRelease: "v5",
+  }}, dependencies), /remote_vm_image_release_invalid/);
+  dependencies.remoteHostService.getRemoteHost = getRemoteHost;
 
   await assert.rejects(
       normalizeWorkspaceSourcePayload("user-1", {source: {type: "remote-libvirt", hostId: "host-1"}}, {

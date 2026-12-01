@@ -21,10 +21,12 @@ import uuid
 
 SOURCE_DIR = Path(__file__).resolve().parent
 LIBEXEC_DIR = Path("/usr/local/libexec")
+CONFIG_DIR = Path("/etc/mapache-vm")
 BACKUP_DIR = Path("/etc/mapache-vm/update-backups")
 MANAGED = {
     "mapache-vm-helper": ("helper.py", 0o755, b"Forced-command boundary"),
     "mapache_guest_config.py": ("mapache_guest_config.py", 0o644, b"Managed guest configuration"),
+    "release-catalog.json": ("release-catalog.json", 0o644, b'"imageName": "mapache-remote-guest"'),
 }
 
 
@@ -71,11 +73,16 @@ def _require_marker(content, name, path):
         raise RuntimeError(f"missing Mapache managed marker: {path}")
 
 
-def _installed(libexec_dir):
+def _target_dir(name, libexec_dir, config_dir):
+    return config_dir if name == "release-catalog.json" else libexec_dir
+
+
+def _installed(libexec_dir, config_dir=CONFIG_DIR):
     _check_directory(libexec_dir)
+    _check_directory(config_dir)
     snapshots = {}
     for name in MANAGED:
-        path = libexec_dir / name
+        path = _target_dir(name, libexec_dir, config_dir) / name
         snapshot = _read_file(path)
         _require_marker(snapshot.content, name, path)
         snapshots[name] = snapshot
@@ -171,23 +178,25 @@ def _atomic_replace(path, snapshot):
         raise
 
 
-def _apply(libexec_dir, changes, originals, backup_id):
+def _apply(libexec_dir, config_dir, changes, originals, backup_id):
     replaced = []
     try:
         for name, snapshot in changes.items():
-            _atomic_replace(libexec_dir / name, snapshot)
+            _atomic_replace(_target_dir(name, libexec_dir, config_dir) / name, snapshot)
             replaced.append(name)
-        _sync_dir(libexec_dir)
+        for directory in {_target_dir(name, libexec_dir, config_dir) for name in changes}:
+            _sync_dir(directory)
     except BaseException as error:
         failures = []
         for name in reversed(replaced):
             try:
-                _atomic_replace(libexec_dir / name, originals[name])
+                _atomic_replace(_target_dir(name, libexec_dir, config_dir) / name, originals[name])
             except OSError as restore_error:
                 failures.append(str(restore_error))
         if replaced:
             try:
-                _sync_dir(libexec_dir)
+                for directory in {_target_dir(name, libexec_dir, config_dir) for name in replaced}:
+                    _sync_dir(directory)
             except OSError as restore_error:
                 failures.append(str(restore_error))
         if failures:
@@ -207,10 +216,10 @@ def _host_readiness():
     return install.readiness()
 
 
-def update(*, source_dir=SOURCE_DIR, libexec_dir=LIBEXEC_DIR, backup_dir=BACKUP_DIR,
+def update(*, source_dir=SOURCE_DIR, libexec_dir=LIBEXEC_DIR, config_dir=CONFIG_DIR, backup_dir=BACKUP_DIR,
            dry_run=False, rollback_id=None, readiness=None):
-    """Plan, update, or roll back the two managed files; paths and readiness are injectable."""
-    source_dir, libexec_dir, backup_dir = map(Path, (source_dir, libexec_dir, backup_dir))
+    """Plan, update, or roll back managed helper, seed, and release catalog files."""
+    source_dir, libexec_dir, config_dir, backup_dir = map(Path, (source_dir, libexec_dir, config_dir, backup_dir))
     if rollback_id is not None:
         if dry_run or not re.fullmatch(r"[0-9a-f]{32}", rollback_id):
             raise RuntimeError("--rollback requires a valid backup ID and cannot be used with --dry-run")
@@ -223,16 +232,16 @@ def update(*, source_dir=SOURCE_DIR, libexec_dir=LIBEXEC_DIR, backup_dir=BACKUP_
     def plan(current, wanted):
         changes = {name: wanted[name] for name in MANAGED
                    if name in wanted and current[name] != wanted[name]}
-        result["changed"] = [str(libexec_dir / name) for name in changes]
+        result["changed"] = [str(_target_dir(name, libexec_dir, config_dir) / name) for name in changes]
         return changes
 
     if dry_run:
-        plan(_installed(libexec_dir), desired)
+        plan(_installed(libexec_dir, config_dir), desired)
         return result
 
     # Refuse unsafe installations before creating updater state. Check again
     # under the lock so the actual plan uses a serialized view of the files.
-    _installed(libexec_dir)
+    _installed(libexec_dir, config_dir)
     _check_directory(backup_dir.parent)
     if rollback_id is None:
         try:
@@ -248,14 +257,14 @@ def update(*, source_dir=SOURCE_DIR, libexec_dir=LIBEXEC_DIR, backup_dir=BACKUP_
     try:
         _check_file(os.fstat(fd), lock, private=True)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        current = _installed(libexec_dir)
+        current = _installed(libexec_dir, config_dir)
         if rollback_id is not None:
             desired = _load_backup(backup_dir, rollback_id)
         changes = plan(current, desired)
         if changes:
             originals = {name: current[name] for name in changes}
             result["backupId"] = _backup(backup_dir, originals)
-            _apply(libexec_dir, changes, originals, result["backupId"])
+            _apply(libexec_dir, config_dir, changes, originals, result["backupId"])
     finally:
         os.close(fd)
 

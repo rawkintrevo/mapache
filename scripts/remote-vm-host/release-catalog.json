@@ -8,28 +8,44 @@
       "imageVersion": "ubuntu-24.04-v4",
       "fileName": "ubuntu-24.04-v4.qcow2",
       "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
-      "legacy": true
+      "legacy": true,
+      "label": "Ubuntu 24.04 · v4",
+      "selectionOrder": 40,
+      "selectableForNewWorkspaces": true,
+      "capabilities": {"terminal": true, "chrome": true, "npm": true}
     },
     "v5": {
       "releaseTag": "v5",
       "imageVersion": "ubuntu-24.04-v5",
       "fileName": "ubuntu-24.04-v5.qcow2",
       "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
-      "legacy": true
+      "legacy": true,
+      "label": "Ubuntu 24.04 · v5",
+      "selectionOrder": 50,
+      "selectableForNewWorkspaces": true,
+      "capabilities": {"terminal": true, "chrome": true, "npm": true}
     },
     "v6": {
       "releaseTag": "v6",
       "imageVersion": "ubuntu-24.04-v6",
       "fileName": "ubuntu-24.04-v6.qcow2",
       "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
-      "legacy": true
+      "legacy": true,
+      "label": "Ubuntu 24.04 · v6 (retained only)",
+      "selectionOrder": 60,
+      "selectableForNewWorkspaces": false,
+      "capabilities": {"terminal": true, "chrome": true, "npm": true}
     },
     "v7": {
       "releaseTag": "v7",
       "imageVersion": "ubuntu-24.04-v7",
       "fileName": "ubuntu-24.04-v7.qcow2",
       "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
-      "legacy": false
+      "legacy": false,
+      "label": "Ubuntu 24.04 · v7",
+      "selectionOrder": 70,
+      "selectableForNewWorkspaces": true,
+      "capabilities": {"terminal": true, "chrome": true, "npm": true}
     }
   }
 }

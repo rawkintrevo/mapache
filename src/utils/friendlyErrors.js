@@ -63,6 +63,9 @@ export function friendlyWorkspaceError(error) {
   if (message === "remote_vm_admission_disabled") return "Remote VM workspace creation is not enabled yet.";
   if (message === "remote_vm_capacity_exhausted") return "The host has insufficient capacity for these resources.";
   if (message === "remote_vm_helper_update_required") return "Update the remote host helper before starting a guest with custom resources.";
+  if (message === "remote_vm_image_release_invalid") return "That guest image release is no longer available. Refresh the host image list and choose another release.";
+  if (message === "remote_vm_image_release_unavailable") return "That guest image is not installed or verified on the remote host. Refresh the image list or choose an available release.";
+  if (message === "remote_vm_image_identity_mismatch") return "The remote host created a guest from a different image than requested. The workspace was not marked ready; contact support before retrying.";
   if (message === "remote_vm_configuration_unsupported") return "This remote VM setting is not available in v1. Use the guest's pi-web-ui settings for supported connections.";
   return message;
 }

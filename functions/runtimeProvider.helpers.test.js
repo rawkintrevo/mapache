@@ -75,6 +75,19 @@ test("remote-libvirt descriptors pin the guest identity and fixed v2 resources",
   assert.equal(descriptor.guestImageName, "mapache-remote-guest");
   assert.equal(descriptor.guestImageRelease, "v7");
   assert.equal(descriptor.guestImageVersion, "ubuntu-24.04-v7");
+  const selected = createRuntimeDescriptor({
+    backend: REMOTE_LIBVIRT_BACKEND,
+    workspaceId: "workspace-1",
+    ownerUid: "owner-1",
+    hostId: "host-1",
+    guestImageRelease: "v5",
+    guestImageVersion: "ubuntu-24.04-v5",
+    guestImageSha256: "a".repeat(64),
+  });
+  assert.equal(selected.guestImageRelease, "v5");
+  assert.equal(selected.guestImageSha256, "a".repeat(64));
+  assert.throws(() => normalizeRuntimeDescriptor({...selected, guestImageVersion: "ubuntu-24.04-v7"}), /descriptor_invalid/);
+  assert.throws(() => normalizeRuntimeDescriptor({...selected, guestImageSha256: "bad"}), /descriptor_invalid/);
   assert.deepEqual(descriptor.guestResources, {
     vcpus: REMOTE_GUEST_VCPUS,
     memoryMiB: REMOTE_GUEST_MEMORY_MIB,

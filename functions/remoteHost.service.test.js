@@ -174,7 +174,16 @@ test("serializes concurrent registration so one owner gets one active host", asy
 test("requires explicit host-key confirmation and rejects changed fingerprints", async () => {
   const deps = dependencies({
     resolveHost: async () => [{address: "203.0.113.5"}],
-    hostConnector: async () => ({hostKeyFingerprint: "SHA256/host-key-1", capacity: {cpuCount: 4}}),
+    hostConnector: async () => ({hostKeyFingerprint: "SHA256/host-key-1", capacity: {cpuCount: 4},
+      supportsImageSelection: true, guestImageName: "mapache-remote-guest", stableRelease: "v7",
+      guestImages: [
+        {releaseTag: "v7", imageVersion: "ubuntu-24.04-v7", label: "Ubuntu 24.04 v7", selectionOrder: 70,
+          selectable: true, available: true, imageSha256: "a".repeat(64), capabilities: {terminal: true, chrome: true, npm: true}},
+        {releaseTag: "v6", imageVersion: "ubuntu-24.04-v6", label: "reverted", selectionOrder: 60,
+          selectable: false, available: true, imageSha256: "c".repeat(64)},
+        {releaseTag: "v4", imageVersion: "ubuntu-24.04-v4", label: "no npm", selectionOrder: 40,
+          selectable: true, available: true, imageSha256: "d".repeat(64), capabilities: {terminal: true, chrome: true, npm: false}},
+      ]}),
   });
   const service = createRemoteHostService(deps);
   const host = await service.registerRemoteHost("owner-a", {displayName: "Home", address: "home.example.com"});
@@ -191,6 +200,10 @@ test("requires explicit host-key confirmation and rejects changed fingerprints",
   const ready = await service.testRemoteHost("owner-a", host.hostId);
   assert.equal(ready.ready, true);
   assert.equal(ready.host.status, HOST_STATUS.READY);
+  assert.equal(ready.host.guestImageSelectionSupported, true);
+  assert.equal(ready.host.guestImageStableRelease, "v7");
+  assert.deepEqual(ready.host.guestImages.map((image) => image.releaseTag), ["v7"]);
+  assert.equal(ready.host.guestImages[0].imageSha256, "a".repeat(64));
 
   deps.hostConnector = async () => ({hostKeyFingerprint: "SHA256/changed-key"});
   await assert.rejects(() => service.testRemoteHost("owner-a", host.hostId), /remote_host_key_mismatch/);
