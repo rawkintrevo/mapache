@@ -14,7 +14,7 @@ function fixture() {
   let time = Date.now();
   const host = "mapache-vm-gateway.example.com";
   const runtimeProvider = createRuntimeDescriptor({backend: "remote-libvirt", workspaceId: "workspace-1", ownerUid: "owner-1",
-    hostId: "host-1", guestIp: "192.168.250.12", generation: 3});
+    guestResources: {vcpus: 3, memoryMiB: 4096, diskGiB: 40}, hostId: "host-1", guestIp: "192.168.250.12", generation: 3});
   runtimeProvider.state = "running";
   const workspace = {ownerUid: "owner-1", runtimeProvider};
   const session = {
@@ -120,13 +120,13 @@ test("remote resolution is owner and generation fenced and returns only the SSH 
     hostKeyFingerprint: "SHA256/abcdEFGHijklmnop",
     privateKey: result.privateKey,
     guestAddress: "192.168.250.12",
-    guestPort: 8787,
+    guestPort: 8080,
     sessionId: "session-1",
     generation: 3,
     bootId: "boot-1",
     validUntil: result.validUntil,
   });
-  assert.ok(result.validUntil <= Date.now() + 10_000);
+  assert.ok(result.validUntil <= Date.now() + 30_000);
   const directory = await fs.mkdtemp(`${os.tmpdir()}/mapache-gateway-key-test-`);
   try {
     const key = `${directory}/key`;
@@ -144,7 +144,7 @@ test("remote resolution is owner and generation fenced and returns only the SSH 
     {token: f.token({}, "foreign-secret")},
     {host: "foreign.example.com"},
     {path: "/agent/../runner/health"},
-    {path: "/runner/health", shutdownToken: "wrong"},
+    {path: "/runner/health", token: f.token({}, "foreign-secret"), shutdownToken: "wrong"},
   ]) {
     await assert.rejects(f.call(body));
   }
@@ -156,10 +156,10 @@ test("workspace URL namespace must match the signed remote token", async () => {
     assert.equal((await f.call({path: `/workspaces/workspace-1/agent${suffix}`})).transport, "ssh");
     await assert.rejects(f.call({path: `/workspaces/workspace-2/agent${suffix}`}), /not_found/);
   }
-  for (const path of ["/workspaces/workspace-1/runner/health", "/workspaces/workspace%2D1/agent/",
-    "/workspaces/workspace-1/other", "/workspaces//agent/"]) {
+  for (const path of ["/workspaces/workspace%2D1/agent/", "/workspaces/workspace-1/other", "/workspaces//agent/"]) {
     await assert.rejects(f.call({path}));
   }
+  assert.equal((await f.call({path: "/workspaces/workspace-1/runner/health"})).transport, "ssh");
   await assert.rejects(f.call({path: "/workspaces/workspace-1/agent/", token: f.token({wid: undefined})}), /not_found/);
 });
 
@@ -210,4 +210,14 @@ test("stopping or deleting a guest closes the route instead of implying host los
   await assert.rejects(f.call());
   f.advance(60_000);
   await assert.rejects(f.call());
+});
+
+test("remote route allows five-minute renewal but never exceeds browser token expiry", async () => {
+  const f = fixture();
+  const start = Date.now();
+  const result = await f.call({token: f.token({exp: Math.floor(start / 1000) + 3600})});
+  assert.ok(result.validUntil >= start + 329000);
+  assert.ok(result.validUntil <= start + 330000);
+  const exp = Math.floor(start / 1000) + 20;
+  assert.equal((await f.call({token: f.token({exp})})).validUntil, exp * 1000);
 });

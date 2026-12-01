@@ -23,7 +23,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST_PATH = ROOT / "manifest.json"
-IMAGE_VERSION_RE = re.compile(r"^ubuntu-24\.04-v[0-9]+$")
+IMAGE_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_NAME_RE = re.compile(
     r"(^|[-_.])(id_rsa|id_ed25519|authorized_keys)([-_.]|$)"
@@ -54,8 +54,12 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict:
 def validate_manifest(manifest: dict) -> None:
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1:
         raise BuildError("guest manifest schemaVersion must be 1")
-    if not IMAGE_VERSION_RE.fullmatch(str(manifest.get("imageVersion", ""))):
-        raise BuildError("guest imageVersion must be ubuntu-24.04-vN")
+    release = manifest.get("release") or {}
+    if release.get("imageName") != "mapache-remote-guest" or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", str(release.get("releaseTag", ""))):
+        raise BuildError("guest release metadata is invalid")
+    image_version = manifest.get("imageVersion")
+    if image_version is not None and not IMAGE_VERSION_RE.fullmatch(str(image_version)):
+        raise BuildError("guest imageVersion must be ubuntu-24.04-vN when supplied")
     distribution = manifest.get("distribution") or {}
     if distribution != {
         "id": "ubuntu",
@@ -85,6 +89,8 @@ def validate_manifest(manifest: dict) -> None:
         raise BuildError("guest resources must remain 2 vCPU, 8 GiB, 40 GiB thin QCOW2")
 
     runtime = manifest.get("runtime") or {}
+    if runtime.get("source") != "session-runner/Dockerfile.remote-vm-runner" or runtime.get("sourceVariant") != "remote-vm-runner":
+        raise BuildError("guest runtime must use the dedicated remote-vm-runner image source")
     if runtime.get("agentUiVersion") != "pi-web-ui-v1" or runtime.get("healthPath") != "/runner/health":
         raise BuildError("guest must use the managed pi-web-ui v1 and /runner/health")
     if runtime.get("listenHost") != "private-guest-interface" or runtime.get("upstreamHost") != "127.0.0.1":
@@ -92,8 +98,8 @@ def validate_manifest(manifest: dict) -> None:
     if runtime.get("listenPort") != 8080 or runtime.get("upstreamPort") != 8787:
         raise BuildError("guest runtime ports do not match the runner contract")
     capabilities = runtime.get("capabilities") or {}
-    if capabilities.get("terminal") is not True or capabilities.get("chrome") is not False:
-        raise BuildError("guest must retain the native terminal and omit Chrome in v1")
+    if capabilities.get("terminal") is not True or capabilities.get("chrome") is not True:
+        raise BuildError("guest must retain the native terminal and support headed Chrome")
 
     network = manifest.get("network") or {}
     if network.get("cidr") != "192.168.250.0/24" or network.get("publicListener") is not False:
@@ -150,6 +156,7 @@ def validate_payload(payload: Path, manifest: dict) -> dict:
         raise BuildError("guest payload node runtime is not executable")
 
     payload_descriptor = payload / "payload.json"
+    descriptor = None
     if payload_descriptor.exists():
         try:
             descriptor = json.loads(payload_descriptor.read_text())
@@ -159,6 +166,44 @@ def validate_payload(payload: Path, manifest: dict) -> dict:
             raise BuildError("guest payload schema does not match the image manifest")
         if descriptor.get("runnerEntry") != "session-runner/server.js":
             raise BuildError("guest payload runner entry is not the session runner")
+        source_image = descriptor.get("sourceImage")
+        if source_image and not re.fullmatch(r".+@sha256:[0-9a-f]{64}", str(source_image)):
+            raise BuildError("guest payload source image must be content-addressed")
+        if descriptor.get("sourceVariant") != manifest["runtime"]["sourceVariant"]:
+            raise BuildError("guest payload source variant does not match the image manifest")
+        overlay = descriptor.get("guestOverlay")
+        if overlay is not None:
+            if not isinstance(overlay, dict) or overlay.get("schemaVersion") != 1:
+                raise BuildError("guest payload overlay metadata is invalid")
+            if not re.fullmatch(r"[0-9a-f]{40}", str(overlay.get("sourceCommit", ""))):
+                raise BuildError("guest payload overlay source commit is invalid")
+            files = overlay.get("files")
+            if not isinstance(files, list) or not files:
+                raise BuildError("guest payload overlay file list is invalid")
+            for entry in files:
+                if (not isinstance(entry, dict) or
+                        not isinstance(entry.get("path"), str) or
+                        not SHA256_RE.fullmatch(str(entry.get("sha256", "")))):
+                    raise BuildError("guest payload overlay file metadata is invalid")
+                overlay_path = (payload / entry["path"]).resolve()
+                if payload.resolve() not in overlay_path.parents or not overlay_path.is_file():
+                    raise BuildError("guest payload overlay file is missing")
+                if sha256_file(overlay_path) != entry["sha256"]:
+                    raise BuildError("guest payload overlay file hash does not match")
+            build_files = overlay.get("buildFiles")
+            if not isinstance(build_files, list) or not build_files:
+                raise BuildError("guest payload build file metadata is invalid")
+            repo_root = ROOT.parent.parent.resolve()
+            for entry in build_files:
+                if (not isinstance(entry, dict) or
+                        not isinstance(entry.get("path"), str) or
+                        not SHA256_RE.fullmatch(str(entry.get("sha256", "")))):
+                    raise BuildError("guest payload build file metadata is invalid")
+                build_path = (repo_root / entry["path"]).resolve()
+                if repo_root not in build_path.parents or not build_path.is_file():
+                    raise BuildError("guest payload build file is missing")
+                if sha256_file(build_path) != entry["sha256"]:
+                    raise BuildError("guest payload build file hash does not match")
 
     scanned_files = 0
     for path in payload.rglob("*"):
@@ -179,7 +224,15 @@ def validate_payload(payload: Path, manifest: dict) -> dict:
             raise BuildError(f"guest payload contains private-key material: {path.name}")
     if scanned_files == 0:
         raise BuildError("guest payload is empty")
-    return {"sha256": directory_digest(payload), "fileCount": scanned_files}
+    result = {"sha256": directory_digest(payload), "fileCount": scanned_files}
+    if descriptor:
+        if descriptor.get("sourceImage"):
+            result["sourceImage"] = descriptor["sourceImage"]
+        if descriptor.get("sourceVariant"):
+            result["sourceVariant"] = descriptor["sourceVariant"]
+        if descriptor.get("guestOverlay"):
+            result["guestOverlay"] = descriptor["guestOverlay"]
+    return result
 
 
 def command_output(command: list[str], runner=subprocess.run) -> str:
@@ -234,7 +287,7 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
                 "--expand", "/dev/sda1", str(base_image), str(output)], check=True)
         runner([
             "virt-customize", "-a", str(output),
-            "--install", "ca-certificates,curl,git,openssh-client,python3",
+            "--install", "ca-certificates,curl,git,openssh-client,python3,xvfb,x11vnc,x11-utils,openbox,fonts-liberation",
             "--mkdir", "/opt/mapache",
             "--mkdir", "/etc/mapache-vm",
             "--mkdir", "/usr/local/libexec",
@@ -243,10 +296,15 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
             "--copy-in", f"{staged_payload}:/opt/mapache",
             "--upload", f"{bootstrap}:/usr/local/libexec/mapache-guest-bootstrap",
             "--upload", f"{unit}:/etc/systemd/system/mapache-guest.service",
-            "--run-command", "useradd --system --home-dir /var/lib/mapache --shell /usr/sbin/nologin mapache || true",
+            "--run", str(ROOT / "install-chrome.sh"),
+            "--upload", f"{ROOT / 'interactive-home.sh'}:/etc/mapache-vm/interactive-home.sh",
+            "--append-line", "/etc/bash.bashrc:. /etc/mapache-vm/interactive-home.sh",
+            "--run-command", "useradd --system --no-create-home --home-dir /home/mapache --shell /usr/sbin/nologin mapache || true",
             "--run-command", "chown -R mapache:mapache /var/lib/mapache",
+            "--run-command", "ln -sT /var/lib/mapache/workspace/home /home/mapache",
             "--run-command", "chmod 0755 /usr/local/libexec/mapache-guest-bootstrap",
             "--run-command", "ln -sfn /opt/mapache/payload/session-runner /app",
+            "--run-command", "ln -s /var/lib/mapache/workspace/workspace /workspace",
             "--run-command", "ln -sfn /opt/mapache/payload/runtime/lib-node-modules /usr/local/lib/node_modules",
             "--run-command", "ln -sfn /opt/mapache/payload/runtime/pi /usr/local/bin/pi",
             "--run-command", "mkdir -p /etc/systemd/system/multi-user.target.wants",
@@ -261,13 +319,16 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
         image_info = qemu_info(output, runner)
         result = {
             "schemaVersion": 1,
-            "imageVersion": manifest["imageVersion"],
+            "imageName": manifest["release"]["imageName"],
+            "releaseTag": manifest["release"]["releaseTag"],
+            "imageVersion": manifest.get("imageVersion"),
             "baseImage": base,
             "payload": payload_info,
             "virtualSize": image_info.get("virtual-size"),
             "format": image_info.get("format"),
             "thinProvisioned": manifest["resources"]["thinProvisioned"],
         }
+        result["imageSha256"] = sha256_file(output)
         output.with_name(f"{output.name}.manifest.json").write_text(json.dumps(result, indent=2) + "\n")
         return result
     except Exception:
@@ -280,7 +341,9 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
 
 def plan(base_image: Path | None, payload: Path | None, output: Path | None, manifest: dict) -> dict:
     result = {
-        "imageVersion": manifest["imageVersion"],
+        "imageName": manifest["release"]["imageName"],
+        "releaseTag": manifest["release"]["releaseTag"],
+        "imageVersion": manifest.get("imageVersion"),
         "base": manifest["base"],
         "resources": manifest["resources"],
         "runtime": manifest["runtime"],

@@ -8,7 +8,9 @@ const CLOUD_RUN_BACKEND = "cloud-run";
 const COMPUTE_ENGINE_BACKEND = "compute-engine";
 const SSH_BACKEND = "ssh";
 const REMOTE_LIBVIRT_BACKEND = "remote-libvirt";
-const REMOTE_GUEST_IMAGE_VERSION = "ubuntu-24.04-v1";
+const REMOTE_GUEST_IMAGE_NAME = "mapache-remote-guest";
+const REMOTE_GUEST_RELEASE = "v7";
+const REMOTE_GUEST_IMAGE_VERSION = "ubuntu-24.04-v7";
 const REMOTE_GUEST_VCPUS = 2;
 const REMOTE_GUEST_MEMORY_MIB = 8192;
 const REMOTE_GUEST_DISK_GIB = 40;
@@ -94,13 +96,15 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
     state: String(value.state || "stopped").trim().toLowerCase() || "stopped",
     desiredConfigVersion: Number.isSafeInteger(Number(value.desiredConfigVersion)) ? Number(value.desiredConfigVersion) : 0,
     hostId: value.hostId ? safeIdentifier(value.hostId, "hostId") : null,
+    guestImageName: String(value.guestImageName || REMOTE_GUEST_IMAGE_NAME),
+    guestImageRelease: String(value.guestImageRelease || REMOTE_GUEST_RELEASE),
     guestImageVersion: String(value.guestImageVersion || REMOTE_GUEST_IMAGE_VERSION),
     guestName: value.guestName ? safeIdentifier(value.guestName, "guestName") : null,
     guestIp: value.guestIp ? String(value.guestIp).trim() : null,
     guestResources: value.guestResources && typeof value.guestResources === "object" ? {
-      vcpus: Number(value.guestResources.vcpus || REMOTE_GUEST_VCPUS),
-      memoryMiB: Number(value.guestResources.memoryMiB || REMOTE_GUEST_MEMORY_MIB),
-      diskGiB: Number(value.guestResources.diskGiB || REMOTE_GUEST_DISK_GIB),
+      vcpus: Number(value.guestResources.vcpus ?? REMOTE_GUEST_VCPUS),
+      memoryMiB: Number(value.guestResources.memoryMiB ?? REMOTE_GUEST_MEMORY_MIB),
+      diskGiB: Number(value.guestResources.diskGiB ?? REMOTE_GUEST_DISK_GIB),
     } : {
       vcpus: REMOTE_GUEST_VCPUS,
       memoryMiB: REMOTE_GUEST_MEMORY_MIB,
@@ -114,6 +118,8 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
   }
   if (backend === REMOTE_LIBVIRT_BACKEND) {
     descriptor.hostId = safeIdentifier(descriptor.hostId, "hostId");
+    descriptor.guestImageName = descriptor.guestImageName || REMOTE_GUEST_IMAGE_NAME;
+    descriptor.guestImageRelease = descriptor.guestImageRelease || REMOTE_GUEST_RELEASE;
     descriptor.guestImageVersion = descriptor.guestImageVersion || REMOTE_GUEST_IMAGE_VERSION;
     descriptor.guestName = descriptor.guestName || remoteGuestName(descriptor.workspaceId);
     descriptor.dataDiskName = descriptor.dataDiskName || remoteDiskName(descriptor.workspaceId);
@@ -123,11 +129,16 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
         descriptor.instanceName !== descriptor.guestName) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestIdentity"});
     }
+    if (descriptor.guestImageName !== REMOTE_GUEST_IMAGE_NAME ||
+        !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(descriptor.guestImageRelease)) {
+      throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageRelease"});
+    }
     if (!/^ubuntu-24\.04-v[0-9]+$/.test(descriptor.guestImageVersion)) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageVersion"});
     }
-    if (descriptor.guestResources.vcpus !== REMOTE_GUEST_VCPUS ||
-        descriptor.guestResources.memoryMiB !== REMOTE_GUEST_MEMORY_MIB ||
+    if (!Number.isInteger(descriptor.guestResources.vcpus) || descriptor.guestResources.vcpus < 1 || descriptor.guestResources.vcpus > 64 ||
+        !Number.isInteger(descriptor.guestResources.memoryMiB) || descriptor.guestResources.memoryMiB < 1024 ||
+        descriptor.guestResources.memoryMiB > 262144 || descriptor.guestResources.memoryMiB % 1024 !== 0 ||
         descriptor.guestResources.diskGiB !== REMOTE_GUEST_DISK_GIB) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestResources"});
     }
@@ -154,7 +165,7 @@ function normalizeGateway(value) {
   return {baseUrl: url.origin};
 }
 
-function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, generation, dataDiskName, instanceName: vmName, gateway, desiredConfigVersion, hostId, guestImageVersion, guestName, guestIp, guestResources} = {}) {
+function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, generation, dataDiskName, instanceName: vmName, gateway, desiredConfigVersion, hostId, guestImageName, guestImageRelease, guestImageVersion, guestName, guestIp, guestResources} = {}) {
   return normalizeRuntimeDescriptor({
     version: RUNTIME_DESCRIPTOR_VERSION,
     backend,
@@ -168,6 +179,8 @@ function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, 
     gateway,
     desiredConfigVersion,
     hostId,
+    guestImageName,
+    guestImageRelease,
     guestImageVersion,
     guestName,
     guestIp,
@@ -234,6 +247,8 @@ module.exports = {
   COMPUTE_ENGINE_BACKEND,
   REMOTE_LIBVIRT_BACKEND,
   REMOTE_GUEST_DISK_GIB,
+  REMOTE_GUEST_IMAGE_NAME,
+  REMOTE_GUEST_RELEASE,
   REMOTE_GUEST_IMAGE_VERSION,
   REMOTE_GUEST_MEMORY_MIB,
   REMOTE_GUEST_VCPUS,

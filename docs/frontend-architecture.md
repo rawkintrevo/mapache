@@ -31,9 +31,13 @@ Mapache owns the surrounding workspace/session shell and account connections.
 ## Current behavior
 
 `PiWebUiCanvas` bounds initial Agent iframe bootstrap with a 20-second readiness
-deadline. A document that never emits the authenticated `mapache.agent.ready`
-bridge message (for example a Cloud Run 429 page) is remounted up to twice using
-the latest signed URL, with access refresh requested through the existing hook.
+deadline. It polls the authenticated `/runner/health` response for the signed
+Agent URL and considers the canvas ready only when `agentRuntime.ready` is true.
+The bridge readiness message remains supported for images that provide it, while
+images without managed bridge patches can still report readiness from the runner.
+A document that never becomes ready (for example a Cloud Run 429 page) is
+remounted up to twice using the latest signed URL, with access refresh requested
+through the existing hook.
 After three failed attempts it shows **Retry Agent**, which starts a fresh bounded
 cycle. Readiness cancels the deadline; ordinary token renewal preserves the
 loaded iframe. Timers are removed on unmount. This recovers transient bootstrap
@@ -78,6 +82,14 @@ the strict closing boundary. It is available before a first session so an
 enabled schedule can start a stopped workspace without an open browser. The
 shell no longer reserves either sidebar column. GitHub account/repository
 connection controls remain in the profile and workspace creation flows.
+
+The workspace modal loads the owner-scoped remote-host inventory before enabling
+the **VM on remote machine** source choice. It requires the backend's
+`remoteVmAdmissionEnabled` response flag as well as a ready host; a missing,
+false, or stale response disables that choice and leaves Blank/GitHub creation
+available. `remoteHostsController` resets the flag with the rest of its state on
+account changes, while the Functions workspace service remains the enforcement
+boundary.
 
 SSH gateway management is a lazy account surface opened from the avatar menu.
 The page lists only gateway metadata returned for the signed-in owner, exposes
@@ -135,7 +147,10 @@ Logs are icon actions in the top navigation; Logs opens an owner-scoped modal wi
 runtime's Cloud Run entries and current recorded error. The managed upstream
 header places Chrome beside Chat, Terminal, and Git and uses the bounded
 postMessage bridge to ask `PiWebUiCanvas` to select the parent-owned persistent
-browser canvas. The managed header omits the upstream name/logo but retains
+browser canvas. In both managed and legacy layouts, SessionDetail opens the viewer URL
+returned by the access API even if the local session capability is stale. When
+the URL is missing, selecting Chrome refreshes access and BrowserCanvas shows
+the result. The managed header omits the upstream name/logo but retains
 release/version controls and the repository link. Embedded Settings also shows
 the upstream UI-plugin catalog and its add/install/update/remove controls in
 managed sessions. These exposed update controls are not yet a durable managed
@@ -245,11 +260,11 @@ every request by authenticated user and epoch so sign-out or account changes
 cannot publish a prior owner's host. It never requests or renders a personal
 SSH private key. Workspace creation includes the explicit **VM on remote
 machine** option. Selecting it loads the single owner-scoped host, blocks
-submission until the host is ready, sends its stable `hostId`, and shows the
-fixed v1 guest shape (2 vCPU, 8 GiB RAM, 40 GiB disk, Ubuntu 24.04 with
-pi-web-ui). Blank and GitHub payloads remain unchanged. Remote workspaces use
+submission until the host is ready, sends its stable `hostId`, and offers CPU and memory inputs
+(default 2 vCPU and 8 GiB, with a 40 GiB disk). **Edit workspace** stages a
+new size for the next stop/start. Blank and GitHub payloads remain unchanged. Remote workspaces use
 the existing power controls and pi-web-ui/native terminal, while Chrome,
-upload, automations, SSH-gateway assignment, workspace resource editing, and
+upload, automations, SSH-gateway assignment, and
 idle/keep-running/scheduled policy controls are hidden until their provider
 capabilities exist. Remote deletion uses an explicit permanent-delete
 confirmation; host or guest failures remain visible through the normal pending

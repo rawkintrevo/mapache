@@ -36,7 +36,7 @@ const {
   toClientDoc,
 } = require("./backendUtils.helpers");
 const {resolveHarness} = require("./runnerCatalog.helpers");
-const {resolveRunnerImage} = require("./runnerImages.helpers");
+const {resolveRunnerImage, resolveSessionRunnerImage} = require("./runnerImages.helpers");
 const {routeRequest: apiRouteRequest} = require("./apiRoutes.helpers");
 const {dispatchApiRoute} = require("./apiDispatch.helpers");
 const {createApiHandlers} = require("./apiHandlers.helpers");
@@ -84,6 +84,7 @@ const {createRuntimeProviderService} = require("./runtimeProvider.service");
 const {createRemoteVmLifecycleService} = require("./remoteVmLifecycle.service");
 const {createRemoteVmOperationWorker} = require("./remoteVmOperation.worker");
 const {isRuntimeProviderEnabled} = require("./runtimeProvider.helpers");
+const {resolveRuntimeGatewayBaseUrl} = require("./runtimeGateway.helpers");
 const {
   SESSION_RESOURCE_ERROR_CODE,
   normalizeSessionResources,
@@ -130,7 +131,7 @@ const {
 const automationAdmissionService = createAutomationAdmissionService({admin, db});
 const activeInstancesService = createActiveInstancesService({db});
 const browserEgressManagementService = createBrowserEgressManagementService({admin, db});
-const remoteHostService = createRemoteHostService({admin, db});
+const remoteHostService = createRemoteHostService({admin, db, env: process.env});
 let automationRetryService;
 const {
   assertMainAdmissionAllowed,
@@ -157,12 +158,7 @@ function githubAutomationTokenRefreshUrl() {
 }
 
 function remoteVmGatewayBaseUrl() {
-  const configured = process.env.VM_REMOTE_VM_GATEWAY_BASE_URL || process.env.VM_RUNTIME_GATEWAY_BASE_URL ||
-    String(process.env.VM_WORKSPACE_GATEWAY_HOSTS || "").split(",")
-        .map((value) => value.trim())
-        .find((value) => value && !value.startsWith("backup-recovery---"));
-  if (!configured) return "";
-  return String(configured).startsWith("http") ? configured : `https://${configured}`;
+  return resolveRuntimeGatewayBaseUrl();
 }
 
 function remoteVmCredentialsUrl() {
@@ -275,7 +271,8 @@ const sessionCreationService = createSessionCreationService({
   reserveWorkspaceSyncSession,
   resolveHarness,
   resolveRunnerImage,
-  runtimeGatewayBaseUrl: () => process.env.VM_RUNTIME_GATEWAY_BASE_URL || "",
+  resolveSessionRunnerImage,
+  runtimeGatewayBaseUrl: () => remoteVmGatewayBaseUrl(),
   runtimeProviderEnabled: () => isRuntimeProviderEnabled(),
   requireWorkspace,
   runnerServiceAccountValue,
@@ -325,6 +322,7 @@ const cloudRunService = createCloudRunService({
 });
 const computeEngineService = createComputeEngineService({
   admin,
+  markSessionStopped,
   markMachineConfigurationApplied: (...args) => machineConfigurationService.markApplied(...args),
   projectId: "pi-agents-cloud",
   runnerServiceAccount: runnerServiceAccountValue() || "mapache-runner@pi-agents-cloud.iam.gserviceaccount.com",
@@ -332,6 +330,7 @@ const computeEngineService = createComputeEngineService({
 const remoteVmLifecycleService = createRemoteVmLifecycleService({
   admin,
   db,
+  markChromeWorkspaceSessionRunning,
   remoteVmCredentialsUrl,
 });
 const runtimeProviderService = createRuntimeProviderService({
@@ -456,11 +455,12 @@ const workspaceService = createWorkspaceService({
   db,
   deleteSessionService,
   deleteWorkspaceSharedStorage: (...args) => workspaceSharedStorageService.deleteWorkspaceSharedStorage(...args),
+  env: process.env,
   workspaceAutomationDeletionService,
   isConnectedGithubSourcePayload: githubService.isConnectedGithubSourcePayload,
   normalizeConnectedGithubSourcePayload: githubService.normalizeConnectedGithubSourcePayload,
   remoteHostService,
-  runtimeGatewayBaseUrl: () => process.env.VM_RUNTIME_GATEWAY_BASE_URL || "",
+  runtimeGatewayBaseUrl: () => remoteVmGatewayBaseUrl(),
   runtimeProviderEnabled: () => isRuntimeProviderEnabled(),
   workspaceStorageMigrationService,
 });
@@ -951,8 +951,8 @@ async function listSessions(uid, workspaceId) {
 function currentRunnerImageReference(session = {}) {
   try {
     if (session.imageKey || session.image) {
-      const resolved = resolveRunnerImage(session.imageKey ? {imageKey: session.imageKey} : {image: session.image});
-      if (resolved.image) return resolved.image;
+      const resolved = resolveSessionRunnerImage(session);
+      if (resolved?.image) return resolved.image;
     }
   } catch (error) {
     logger.warn("current runner image catalog lookup failed", {

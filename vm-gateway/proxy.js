@@ -7,6 +7,11 @@ const {workspacePath, entryHtml, rewriteEntryHtml, assetModule, rewriteAssetModu
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]);
 const ACCESS_QUERY = "mapache_access";
+// The embedded pi-web-ui uses the parent origin from document.referrer to
+// complete its postMessage readiness handshake. Preserve only that origin
+// across the token-to-cookie redirect; the token itself is removed from the
+// redirect location and never forwarded to the guest.
+const EMBEDDED_AGENT_REFERRER_POLICY = "strict-origin-when-cross-origin";
 const MAX_TOKEN_BYTES = 8192;
 const MAX_LIFETIME_MS = 55 * 60 * 1000;
 
@@ -27,18 +32,26 @@ function createGateway({resolve, request = http.request, transportFactory = crea
   async function forward(req, downstream, head) {
     const websocket = head !== undefined;
     const input = authorizationInput(req);
-    const target = await resolve(input);
+    const health = Boolean(input.prefix && input.privatePath === "/runner/health");
+    if (health && (req.method !== "GET" || websocket || !input.bootstrap)) throw new Error("not_found");
+    const parentOrigin = health && input.origin;
+    if (parentOrigin && !["https://mapache.tools", "https://pi-agents-cloud.web.app", "https://pi-agents-cloud.firebaseapp.com",
+      `https://${input.host}`].includes(parentOrigin)) throw new Error("not_found");
+    // The resolver checks gateway-origin browser requests. For a health read,
+    // the proxy has already checked the parent origin; all token checks still apply.
+    const resolverInput = health ? {...input, origin: ""} : input;
+    const target = await resolve(resolverInput);
     validateTarget(target);
     if (input.prefix && target.transport !== "ssh") throw new Error("not_found");
     if (downstream.destroyed) return;
     // The gateway consumes the URL token before forwarding. Establish browser
     // authority here so subsequent assets and WebSockets carry it as a cookie.
-    if (!websocket && req.method === "GET" && target.transport === "ssh" && input.bootstrap) {
+    if (!health && !websocket && req.method === "GET" && target.transport === "ssh" && input.bootstrap) {
       downstream.writeHead(303, {
         location: input.publicPath,
         "set-cookie": `mapache_access=${encodeURIComponent(input.token)}; Path=${input.prefix}/agent; HttpOnly; Secure; SameSite=None`,
         "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
+        "referrer-policy": EMBEDDED_AGENT_REFERRER_POLICY,
       });
       downstream.end();
       return;
@@ -79,14 +92,14 @@ function createGateway({resolve, request = http.request, transportFactory = crea
       expiryTimer.unref?.();
       renewTimer = setTimeout(async () => {
         try {
-          const next = await resolve(input);
+          const next = await resolve(resolverInput);
           validateTarget(next);
           if (!sameAuthority(target, next)) throw new Error("authority_changed");
           if (!stopped) guard(next);
         } catch {
           close();
         }
-      }, Math.min(5000, Math.max(1, Math.floor(remaining / 2))));
+      }, renewalDelay(target, remaining));
       renewTimer.unref?.();
     };
     guard(target);
@@ -126,6 +139,11 @@ function createGateway({resolve, request = http.request, transportFactory = crea
       const responseHeaders = {...cleanHeaders(response.headers), "cache-control": "no-store"};
       if (responseHeaders.location) responseHeaders.location = publicLocation(responseHeaders.location, input.prefix);
       if (input.prefix) delete responseHeaders["set-cookie"];
+      if (parentOrigin) {
+        responseHeaders["access-control-allow-origin"] = parentOrigin;
+        responseHeaders["access-control-allow-credentials"] = "true";
+        responseHeaders.vary = "Origin";
+      }
       response.on("error", close);
       const rewriteHtml = entryHtml(input) && /^text\/html\b/i.test(responseHeaders["content-type"] || "");
       const rewriteModule = assetModule(input) && /^(?:text|application)\/(?:javascript|ecmascript)\b/i.test(responseHeaders["content-type"] || "");
@@ -219,9 +237,15 @@ function forwardedHeaders(req, token, target, websocket = false, shutdownToken =
   return headers;
 }
 
+// Short leases (including old resolvers and expiring browser tokens) renew sooner.
+function renewalDelay(target, remaining) {
+  const interval = target.transport === "ssh" ? 5 * 60 * 1000 : 5000;
+  return Math.min(interval, Math.max(1, Math.floor(remaining / 2), remaining - 10_000));
+}
+
 function validateTarget(target) {
   if (!target || !Number.isSafeInteger(Number(target.generation)) || !target.sessionId || !target.bootId ||
-      !(Number(target.validUntil) > Date.now()) || Number(target.validUntil) > Date.now() + 15_000) throw new Error("invalid_target");
+      !(Number(target.validUntil) > Date.now()) || Number(target.validUntil) > Date.now() + (target.transport === "ssh" ? 330_000 : 15_000)) throw new Error("invalid_target");
   if (target.transport === "direct") {
     if (!isComputeAddress(target.address) || Number(target.port) !== 8080) throw new Error("invalid_target");
     return;
@@ -229,7 +253,7 @@ function validateTarget(target) {
   if (target.transport !== "ssh" || !isPublicHost(target.sshAddress) || !Number.isInteger(Number(target.sshPort)) ||
       Number(target.sshPort) < 1 || Number(target.sshPort) > 65535 ||
       !/^[a-z_][a-z0-9_-]{0,31}$/i.test(String(target.sshUsername || "")) ||
-      !isGuestAddress(target.guestAddress) || Number(target.guestPort) !== 8787 ||
+      !isGuestAddress(target.guestAddress) || Number(target.guestPort) !== 8080 ||
       typeof target.privateKey !== "string" || target.privateKey.length < 64 || target.privateKey.length > 16 * 1024 ||
       !/^SHA256\/[A-Za-z0-9+/=_-]{8,}$/.test(String(target.hostKeyFingerprint || ""))) throw new Error("invalid_target");
 }
@@ -288,5 +312,6 @@ module.exports = {
   authorizationInput,
   createGateway,
   sameAuthority,
+  renewalDelay,
   validateTarget,
 };

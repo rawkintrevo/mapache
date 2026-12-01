@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Forced-command boundary for the Mapache libvirt management account."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from mapache_guest_config import MAX_CONFIG_BYTES, configuration_id, write_seed
 
 VERSION = "1"
@@ -20,13 +22,107 @@ GUEST_NETWORK_CIDR = "192.168.250.0/24"
 STORAGE_DIR = Path("/var/lib/mapache-vm")
 IMAGE_DIR = STORAGE_DIR / "images"
 DISK_DIR = STORAGE_DIR / "disks"
-IMAGE_VERSION = "ubuntu-24.04-v1"
-IMAGE_PATH = IMAGE_DIR / f"{IMAGE_VERSION}.qcow2"
+RELEASE_CATALOG_PATH = Path("/etc/mapache-vm/release-catalog.json")
+SOURCE_RELEASE_CATALOG_PATH = Path(__file__).with_name("release-catalog.json")
+# Compatibility exports for callers that used the old constants. The active
+# release and all retained legacy paths come from release-catalog.json below.
+def _source_release_catalog():
+    try:
+        return json.loads(SOURCE_RELEASE_CATALOG_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"releases": {}}
+
+
+_SOURCE_RELEASES = _source_release_catalog().get("releases", {})
+IMAGE_VERSION = next((entry.get("imageVersion") for entry in _SOURCE_RELEASES.values()
+                      if entry.get("releaseTag") == _source_release_catalog().get("stableRelease")), None)
+LEGACY_IMAGE_VERSIONS = tuple(entry.get("imageVersion") for tag, entry in _SOURCE_RELEASES.items()
+                              if tag != _source_release_catalog().get("stableRelease") and entry.get("imageVersion"))
+IMAGE_PATH = IMAGE_DIR / f"{IMAGE_VERSION}.qcow2" if IMAGE_VERSION else None
+IMAGE_PATHS = {version: IMAGE_DIR / f"{version}.qcow2" for version in (IMAGE_VERSION, *LEGACY_IMAGE_VERSIONS) if version}
 DISK_SIZE = "40G"
 VCPUS = 2
 MEMORY_MIB = 8192
-ALLOWED_ACTIONS = {"status", "capacity", "inspect", "create", "configure", "start", "stop", "destroy", "forward"}
+ALLOWED_ACTIONS = {"status", "capacity", "inspect", "create", "configure", "resize", "start", "stop", "destroy", "forward"}
 ID_PATTERN = re.compile(r"^mapache-ws-[a-z0-9][a-z0-9-]{0,62}$")
+RELEASE_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+IMAGE_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def load_release_catalog():
+    path = RELEASE_CATALOG_PATH if RELEASE_CATALOG_PATH.is_file() else SOURCE_RELEASE_CATALOG_PATH
+    try:
+        catalog = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("managed guest release catalog is invalid") from error
+    if catalog.get("schemaVersion") != 1 or not RELEASE_TAG_RE.fullmatch(str(catalog.get("stableRelease", ""))):
+        raise ValueError("managed guest release catalog is invalid")
+    releases = catalog.get("releases")
+    if not isinstance(releases, dict) or not releases:
+        raise ValueError("managed guest release catalog has no releases")
+    for tag, release in releases.items():
+        if not RELEASE_TAG_RE.fullmatch(str(tag)) or not isinstance(release, dict):
+            raise ValueError("managed guest release tag is invalid")
+        if release.get("releaseTag") != tag or not IMAGE_VERSION_RE.fullmatch(str(release.get("imageVersion", ""))):
+            raise ValueError("managed guest release metadata is invalid")
+        filename = str(release.get("fileName", ""))
+        if not filename.endswith(".qcow2") or Path(filename).name != filename:
+            raise ValueError("managed guest release filename is invalid")
+        checksum = release.get("diskSha256")
+        if checksum is not None and not SHA256_RE.fullmatch(str(checksum)):
+            raise ValueError("managed guest release checksum is invalid")
+    if catalog["stableRelease"] not in releases:
+        raise ValueError("managed guest stable release is missing")
+    return catalog
+
+
+def release_for_tag(tag):
+    catalog = load_release_catalog()
+    release = catalog["releases"].get(str(tag))
+    if not release:
+        raise ValueError(f"managed guest release is not available: {tag}")
+    return release
+
+
+def selected_release():
+    catalog = load_release_catalog()
+    return catalog["stableRelease"], catalog["releases"][catalog["stableRelease"]]
+
+
+def image_path_for_release(release):
+    return IMAGE_DIR / release["fileName"]
+
+
+def release_for_path(path):
+    path = Path(path)
+    try:
+        catalog = load_release_catalog()
+    except ValueError:
+        catalog = {"releases": {}}
+    for release in catalog.get("releases", {}).values():
+        if image_path_for_release(release) == path:
+            return release
+    return None
+
+
+def selected_image_ready():
+    _, release = selected_release()
+    path = image_path_for_release(release)
+    if path.is_symlink() or not path.exists() or not os.access(path, os.R_OK):
+        return False
+    expected = release.get("diskSha256")
+    sidecar = path.with_name(f"{path.name}.manifest.json")
+    if expected:
+        return hashlib.sha256(path.read_bytes()).hexdigest() == expected
+    if not sidecar.is_file():
+        return False
+    try:
+        manifest = json.loads(sidecar.read_text())
+        image_sha = manifest.get("imageSha256")
+        return bool(image_sha) and hashlib.sha256(path.read_bytes()).hexdigest() == image_sha
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def valid_guest_id(value):
@@ -64,12 +160,17 @@ def parse_state(output):
     return "unknown"
 
 
+def image_version_for_path(path):
+    release = release_for_path(path)
+    return release.get("imageVersion") if release else None
+
+
 def inspect_guest(guest_id, *, runner=subprocess.run):
     info = virsh_optional("dominfo", guest_id, runner=runner)
     if getattr(info, "returncode", 1) != 0:
         return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
-                "diskName": f"{guest_id}.qcow2", "exists": False, "state": "stopped",
-                "guestIp": None, "autostart": False}
+                "diskName": f"{guest_id}.qcow2", "exists": False, "state": "stopped", "supportsResize": True,
+                "guestIp": None, "autostart": False, "guestImageVersion": None, "guestImageRelease": None}
     # The image has no QEMU guest agent; the managed NAT network provides
     # DHCP leases that libvirt can inspect without guest-installed software.
     addresses = virsh_optional("domifaddr", guest_id, "--source", "lease", runner=runner)
@@ -77,9 +178,30 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
     autostart = re.search(r"^Autostart:\s+enable", getattr(info, "stdout", "") or "", re.MULTILINE) is not None
     marker = DISK_DIR / f"{guest_id}.config-id"
     config_id = marker.read_text().strip() if marker.is_file() and (DISK_DIR / f"{guest_id}.seed.iso").is_file() else None
+    state = parse_state(getattr(info, "stdout", ""))
+    headed_chrome = None
+    if state == "running":
+        # The live domain XML identifies the actual backing chain even when
+        # QEMU owns the disk. Retained older overlays keep their original base.
+        xml = virsh_optional("dumpxml", guest_id, runner=runner)
+        if xml.returncode == 0:
+            domain = ET.fromstring(xml.stdout)
+            for disk in domain.findall("./devices/disk"):
+                source = disk.find("source")
+                backing = disk.find("backingStore/source")
+                if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2"):
+                    headed_chrome = release_for_path(backing.get("file")) if backing is not None else None
+                    break
+    cpu = re.search(r"^CPU\(s\):\s+(\d+)", info.stdout, re.MULTILINE)
+    memory = re.search(r"^Max memory:\s+(\d+) KiB", info.stdout, re.MULTILINE)
     return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
-            "diskName": f"{guest_id}.qcow2", "exists": True,
-            "state": parse_state(getattr(info, "stdout", "")),
+            "supportsResize": True, "vcpus": int(cpu[1]) if cpu else None,
+            "memoryMiB": int(memory[1]) // 1024 if memory else None,
+            "guestImageName": "mapache-remote-guest" if headed_chrome else None,
+            "guestImageVersion": headed_chrome.get("imageVersion") if headed_chrome else None,
+            "guestImageRelease": headed_chrome.get("releaseTag") if headed_chrome else None,
+            "diskName": f"{guest_id}.qcow2", "exists": True, "supportsWorkspaceHostname": True,
+            "state": state,
             "guestIp": ip_match.group(1) if ip_match else None, "autostart": autostart,
             "configurationId": config_id}
 
@@ -95,6 +217,7 @@ def guest_xml(guest_id):
   <vcpu placement="static">{VCPUS}</vcpu>
   <os><type arch="x86_64">hvm</type><boot dev="hd"/></os>
   <features><acpi/><apic/></features>
+  <cpu mode="host-passthrough"/>
   <devices>
     <disk type="file" device="disk"><driver name="qemu" type="qcow2"/><source file="{disk}"/><target dev="vda" bus="virtio"/></disk>
     <disk type="file" device="cdrom"><driver name="qemu" type="raw"/><source file="{DISK_DIR / (guest_id + '.seed.iso')}"/><target dev="sda" bus="sata"/><readonly/></disk>
@@ -108,10 +231,12 @@ def create_guest(guest_id, *, runner=subprocess.run):
     existing = inspect_guest(guest_id, runner=runner)
     disk = DISK_DIR / f"{guest_id}.qcow2"
     if not disk.exists():
-        if not IMAGE_PATH.exists():
-            raise ValueError(f"guest image {IMAGE_PATH} is not installed")
+        _, release = selected_release()
+        image_path = image_path_for_release(release)
+        if not selected_image_ready():
+            raise ValueError(f"selected guest release {release['releaseTag']} is not installed or verified")
         DISK_DIR.mkdir(mode=0o750, parents=True, exist_ok=True)
-        runner(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(IMAGE_PATH), str(disk), DISK_SIZE], check=True, text=True, capture_output=True)
+        runner(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(image_path), str(disk), DISK_SIZE], check=True, text=True, capture_output=True)
     if not existing["exists"]:
         with tempfile.NamedTemporaryFile("w", prefix="mapache-vm-", suffix=".xml", delete=False) as xml_file:
             xml_file.write(guest_xml(guest_id))
@@ -126,12 +251,58 @@ def create_guest(guest_id, *, runner=subprocess.run):
     return inspect_guest(guest_id, runner=runner)
 
 
+def ensure_host_cpu_passthrough(guest_id, *, runner=subprocess.run):
+    state = virsh("domstate", guest_id, runner=runner).stdout.strip()
+    if state != "shut off":
+        raise ValueError("stop the managed guest before applying host CPU passthrough")
+    domain = ET.fromstring(virsh("dumpxml", guest_id, "--inactive", runner=runner).stdout)
+    if domain.findtext("name") != guest_id:
+        raise ValueError("unexpected domain identity")
+    cpu = domain.find("cpu")
+    if cpu is not None and cpu.get("mode") == "host-passthrough":
+        return False
+    if cpu is None:
+        cpu = ET.SubElement(domain, "cpu")
+    else:
+        cpu.clear()
+    cpu.set("mode", "host-passthrough")
+    with tempfile.NamedTemporaryFile(suffix=".xml") as definition:
+        definition.write(ET.tostring(domain))
+        definition.flush()
+        virsh("define", definition.name, runner=runner)
+    return True
+
+
+def resize_guest(guest_id, resources, *, runner=subprocess.run):
+    cpu, memory = resources.get("vcpus"), resources.get("memoryMiB")
+    if (type(cpu) is not int or not 1 <= cpu <= 64 or type(memory) is not int
+            or not 1024 <= memory <= 262144 or memory % 1024):
+        raise ValueError("invalid guest resources")
+    state = virsh("domstate", guest_id, runner=runner).stdout.strip()
+    if state != "shut off":
+        raise ValueError("stop the managed guest before resizing")
+    domain = ET.fromstring(virsh("dumpxml", guest_id, "--inactive", runner=runner).stdout)
+    if domain.findtext("name") != guest_id:
+        raise ValueError("unexpected domain identity")
+    for tag in ("memory", "currentMemory"):
+        node = domain.find(tag)
+        node.set("unit", "MiB")
+        node.text = str(memory)
+    domain.find("vcpu").text = str(cpu)
+    with tempfile.NamedTemporaryFile(suffix=".xml") as definition:
+        definition.write(ET.tostring(domain))
+        definition.flush()
+        virsh("define", definition.name, runner=runner)
+    return inspect_guest(guest_id, runner=runner)
+
+
 def mutate_guest(action, guest_id, *, runner=subprocess.run):
     observed = inspect_guest(guest_id, runner=runner)
     if action == "start":
         if not observed["exists"]:
             observed = create_guest(guest_id, runner=runner)
         if observed["state"] != "running":
+            ensure_host_cpu_passthrough(guest_id, runner=runner)
             if not (DISK_DIR / f"{guest_id}.seed.iso").is_file():
                 raise ValueError("managed guest configuration is missing")
             runner(["virsh", "-c", "qemu:///system", "start", guest_id], check=True, text=True, capture_output=True)
@@ -198,8 +369,9 @@ def handle(arguments, *, runner=subprocess.run):
         network_ready = network.returncode == 0 and bool(re.search(
             r"^Active:\s+yes\s*$", network.stdout or "", re.MULTILINE))
         return {"version": VERSION, "network": NETWORK, "guestId": None,
-                "ready": bool(network_ready and Path("/dev/kvm").exists() and os.access(IMAGE_PATH, os.R_OK)
+                "ready": bool(network_ready and Path("/dev/kvm").exists() and selected_image_ready()
                               and shutil.which("cloud-localds")),
+                "stableRelease": selected_release()[0],
                 "virsh": result.stdout[-12000:]}
     if action == "inspect":
         if not guest_id:
@@ -207,6 +379,14 @@ def handle(arguments, *, runner=subprocess.run):
         return inspect_guest(guest_id, runner=runner)
     if action == "create":
         return create_guest(guest_id, runner=runner)
+    if action == "resize":
+        raw = sys.stdin.buffer.read(257)
+        if len(raw) > 256:
+            raise ValueError("guest resources too large")
+        resources = json.loads(raw)
+        if not isinstance(resources, dict) or set(resources) != {"vcpus", "memoryMiB"}:
+            raise ValueError("invalid guest resources")
+        return resize_guest(guest_id, resources, runner=runner)
     if action == "configure":
         raw = sys.stdin.buffer.read(MAX_CONFIG_BYTES + 1)
         if len(raw) > MAX_CONFIG_BYTES:

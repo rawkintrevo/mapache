@@ -5,6 +5,7 @@ const test = require("node:test");
 const {createRemoteVmLifecycleService} = require("./remoteVmLifecycle.service");
 const {guestConfigurationId} = require("./remoteVmGuestConfig.helpers");
 const {createRuntimeDescriptor, REMOTE_LIBVIRT_BACKEND} = require("./runtimeProvider.helpers");
+const {AGENT_UI_VERSION} = require("./agentRuntime.helpers");
 
 class Snapshot {
   constructor(ref, value) {
@@ -72,7 +73,7 @@ function fixture() {
     ownerUid: "owner-1",
     hostId: "host-1",
   });
-  const workspace = {id: "workspace-1", ownerUid: "owner-1", runtimeProvider: descriptor};
+  const workspace = {id: "workspace-1", name: "Tower3-personal", ownerUid: "owner-1", runtimeProvider: descriptor};
   const session = {workspaceId: "workspace-1", ownerUid: "owner-1", runtimeProvider: descriptor, status: "provisioning",
     browserAccessTokenSecret: "a".repeat(64), shutdownToken: "b".repeat(48)};
   const host = {
@@ -92,17 +93,17 @@ async function seed(fixtureValue) {
       .collection("entries").doc("host-1").set(privateKey);
 }
 
-function fakeHost(behavior = {}) {
+function fakeHost(behavior = {}, supportsWorkspaceHostname) {
   const guests = new Map();
   const calls = [];
   const operation = async ({action, guest, configuration}) => {
     calls.push(action);
     if (behavior[action]) return behavior[action]({action, guest, guests, calls});
     const current = guests.get(guest.guestName) || {exists: false, state: "stopped"};
-    if (action === "inspect") return {...current, guestName: guest.guestName, diskName: guest.diskName};
+    if (action === "inspect") return {...current, supportsWorkspaceHostname, guestName: guest.guestName, diskName: guest.diskName};
     if (action === "create") {
       guests.set(guest.guestName, {exists: true, state: "stopped"});
-      return {exists: true, state: "stopped", guestName: guest.guestName, diskName: guest.diskName};
+      return {exists: true, state: "stopped", supportsWorkspaceHostname, guestName: guest.guestName, diskName: guest.diskName};
     }
     if (action === "start") {
       guests.set(guest.guestName, {...current, exists: true, state: "running", guestIp: "192.168.250.42"});
@@ -110,7 +111,7 @@ function fakeHost(behavior = {}) {
     }
     if (action === "configure") {
       assert.equal(current.state, "stopped");
-      guests.set(guest.guestName, {...current, configurationId: guestConfigurationId(configuration)});
+      guests.set(guest.guestName, {...current, hostname: configuration.WORKSPACE_HOSTNAME, configurationId: guestConfigurationId(configuration)});
       return {...guests.get(guest.guestName), guestName: guest.guestName, diskName: guest.diskName};
     }
     if (action === "stop") {
@@ -136,6 +137,7 @@ test("duplicate start requests converge on one retained guest and reservation", 
   assert.equal(first.state, "completed");
   assert.equal(second.state, "completed");
   assert.equal(host.guests.get(fixtureValue.descriptor.guestName).state, "running");
+  assert.equal(host.guests.get(fixtureValue.descriptor.guestName).hostname, undefined);
   assert.equal(host.calls.filter((action) => action === "start").length, 1);
   assert.equal(host.calls.filter((action) => action === "create").length, 1);
   assert.deepEqual(host.calls.slice(0, 4), ["inspect", "create", "configure", "start"]);
@@ -183,6 +185,62 @@ test("concurrent provisioning defers to the active lease and adopts completion w
   assert.equal(savedHost.remoteVmReservations.entries.length, 1);
 });
 
+test("provisioning completion publishes the gateway and runtime-ready state", async () => {
+  const value = fixture();
+  value.workspace = {
+    ...value.workspace,
+    agentUiVersion: AGENT_UI_VERSION,
+    agentRuntimeSessionId: "session-1",
+    agentRuntimeGeneration: 1,
+    agentRuntimeState: "starting",
+  };
+  value.session = {
+    ...value.session,
+    agentUiVersion: AGENT_UI_VERSION,
+    agentRuntimeGeneration: 1,
+    provisioningOperationId: "provision-1",
+  };
+  await seed(value);
+  const host = fakeHost({start: ({guest, guests}) => {
+    const running = {...guests.get(guest.guestName), state: "running", guestImageVersion: "ubuntu-24.04-v7", guestIp: "192.168.250.42"};
+    guests.set(guest.guestName, running);
+    return running;
+  }});
+  const originalGatewayHosts = process.env.VM_WORKSPACE_GATEWAY_HOSTS;
+  process.env.VM_WORKSPACE_GATEWAY_HOSTS =
+    "backup-recovery---gateway.example,gateway.example";
+  try {
+    const service = createRemoteVmLifecycleService({
+      db: value.db,
+      hostOperation: host.operation,
+      now: () => "2026-11-25T21:00:00.000Z",
+      markChromeWorkspaceSessionRunning: async (sessionRef, session) => {
+        await value.db.collection("workspaces").doc(session.workspaceId).update({
+          agentRuntimeState: "running",
+          markedSessionId: sessionRef.id,
+        });
+      },
+    });
+    const ref = value.db.collection("workspaces").doc("workspace-1")
+        .collection("sessions").doc("session-1");
+    const completed = await service.provisionSessionService(value.workspace, ref, value.session);
+    assert.equal(completed.status, "running");
+    assert.equal(completed.capabilities.chrome, true);
+    assert.equal(completed.runtimeProvider.guestImageVersion, "ubuntu-24.04-v7");
+    assert.equal(completed.serviceUrl, "https://gateway.example");
+    assert.equal(completed.provisioningState, "completed");
+    assert.equal(completed.agentRuntimeState, "running");
+    const savedSession = (await ref.get()).data();
+    assert.equal(savedSession.serviceUrl, "https://gateway.example");
+    assert.equal(savedSession.provisioningState, "completed");
+    assert.equal(savedSession.agentRuntimeState, "running");
+    assert.equal((await value.db.collection("workspaces").doc("workspace-1").get()).data().agentRuntimeState, "running");
+  } finally {
+    if (originalGatewayHosts === undefined) delete process.env.VM_WORKSPACE_GATEWAY_HOSTS;
+    else process.env.VM_WORKSPACE_GATEWAY_HOSTS = originalGatewayHosts;
+  }
+});
+
 test("wrong-owner session cannot configure a guest", async () => {
   const fixtureValue = fixture();
   await seed(fixtureValue);
@@ -199,9 +257,10 @@ test("stop releases capacity and resume starts the same guest and disk", async (
   const fixtureValue = fixture();
   fixtureValue.session.status = "running";
   await seed(fixtureValue);
-  const host = fakeHost();
+  const host = fakeHost({}, true);
   const service = createRemoteVmLifecycleService({db: fixtureValue.db, hostOperation: host.operation});
   await service.start(fixtureValue.workspace, {id: "session-1"}, fixtureValue.session, {idempotencyKey: "start-1"});
+  assert.equal(host.guests.get(fixtureValue.descriptor.guestName).hostname, "tower3-personal");
   const stopped = await service.stop({id: "session-1"}, fixtureValue.session, {idempotencyKey: "stop-1"});
   const stoppedSession = (await fixtureValue.db.collection("workspaces").doc("workspace-1")
       .collection("sessions").doc("session-1").get()).data();
@@ -209,7 +268,9 @@ test("stop releases capacity and resume starts the same guest and disk", async (
   assert.equal(stoppedSession.runtimeProvider.state, "stopped");
   assert.equal(stoppedSession.serviceUrl, null);
   assert.equal((await fixtureValue.db.collection("remoteHosts").doc("host-1").get()).data().remoteVmReservations.entries.length, 0);
+  await fixtureValue.db.collection("workspaces").doc("workspace-1").update({name: "Renamed workspace"});
   const resumed = await service.start(fixtureValue.workspace, {id: "session-1"}, fixtureValue.session, {idempotencyKey: "start-2"});
+  assert.equal(host.guests.get(fixtureValue.descriptor.guestName).hostname, "renamed-workspace");
   assert.equal(stopped.state, "completed");
   assert.equal(resumed.state, "completed");
   assert.equal(resumed.guestName, fixtureValue.descriptor.guestName);
@@ -342,4 +403,38 @@ test("owner and managed guest fences reject foreign identifiers", async () => {
   };
   await assert.rejects(() => service.start(fixtureValue.workspace, {id: "session-1"}, foreignSession), /workspace_forbidden/);
   await assert.rejects(() => service.start(fixtureValue.workspace, {id: "session-1"}, fixtureValue.session, {idempotencyKey: "foreign-guest"}), /remote_vm_foreign_guest/);
+});
+
+test("offline resize retries use the reserved size even after a concurrent settings edit", async () => {
+  const f = fixture();
+  f.workspace.resources = {cpu: "3", memory: "4Gi"};
+  await seed(f);
+  const remote = fakeHost();
+  const name = f.descriptor.guestName;
+  remote.guests.set(name, {exists: true, state: "stopped", supportsResize: true, vcpus: 2, memoryMiB: 8192});
+  let offline = true;
+  let resizeCount = 0;
+  const service = createRemoteVmLifecycleService({db: f.db, hostOperation: async (request) => {
+    if (offline) throw Object.assign(new Error("offline"), {code: "remote_host_unreachable"});
+    if (request.action === "capacity") return f.host.capacity;
+    if (request.action === "resize") {
+      resizeCount++;
+      const actual = {...remote.guests.get(name), ...request.guest.resources};
+      remote.guests.set(name, actual);
+      return actual;
+    }
+    return remote.operation(request);
+  }});
+  const op = await service.start(f.workspace, {id: "session-1"}, f.session, {idempotencyKey: "resize-1"});
+  assert.equal(op.state, "unreachable");
+  const hostRef = f.db.collection("remoteHosts").doc("host-1");
+  assert.equal((await hostRef.get()).data().remoteVmReservations.vcpus, 3);
+  await f.db.collection("workspaces").doc(f.workspace.id).update({resources: {cpu: "4", memory: "6Gi"}});
+  offline = false;
+  const result = await service.start(f.workspace, {id: "session-1"}, f.session, {idempotencyKey: "resize-1"});
+  assert.equal(result.state, "completed");
+  assert.equal(result.vcpus, 3);
+  assert.equal(result.memoryMiB, 4096);
+  assert.equal(resizeCount, 1);
+  assert.equal((await hostRef.get()).data().remoteVmReservations.entries.length, 1);
 });

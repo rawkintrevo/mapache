@@ -9,21 +9,32 @@ const PROJECT = "pi-agents-cloud";
 const LOCATION = "us-central1";
 const REPOSITORY = "pi-agents";
 const REGISTRY = `${LOCATION}-docker.pkg.dev/${PROJECT}/${REPOSITORY}`;
-const RUNNER = `${REGISTRY}/session-runner`;
-const VARIANTS = ["default", "pi-basic", "pi-web", "gcp-runner", "pi-chrome", "codex-basic", "codex-web", "codex-chrome", "pi-n64"];
+const RUNNER_PACKAGES = [
+  `${REGISTRY}/gcp-runner`,
+  `${REGISTRY}/remote-vm-runner`,
+  `${REGISTRY}/session-runner`,
+];
+const VARIANTS = ["default", "pi-basic", "pi-web", "gcp-runner", "remote-vm-runner", "pi-chrome", "codex-basic", "codex-web", "codex-chrome", "pi-n64"];
 const POLICY_NAMES = ["runner-pr-2-days", "runner-revision-7-days", "keep-deployed-and-other-tags"];
 
 export function classifyTag(tag) {
+  const cleanTag = String(tag || "");
+  if (/^pr-\d+-[a-f0-9]{12}$/.test(cleanTag)) return "pr";
+  if (/^sha-[a-f0-9]{40}$/.test(cleanTag)) return "revision";
   for (const variant of VARIANTS) {
     // Older CI accidentally repeated the variant; include those historical builds.
     for (const prefix of [`${variant}-`, `${variant}-${variant}-`]) {
-      if (!tag.startsWith(prefix)) continue;
-      const suffix = tag.slice(prefix.length);
+      if (!cleanTag.startsWith(prefix)) continue;
+      const suffix = cleanTag.slice(prefix.length);
       if (/^pr-\d+-[a-f0-9]{7,40}$/.test(suffix)) return "pr";
       if (/^[a-f0-9]{7,40}$/.test(suffix)) return "revision";
     }
   }
   return "other";
+}
+
+function isRunnerPackage(packageName) {
+  return RUNNER_PACKAGES.includes(packageName);
 }
 
 export function buildPlan({images, revisions = [], services = [], jobs = [], now = Date.now()}) {
@@ -34,7 +45,7 @@ export function buildPlan({images, revisions = [], services = [], jobs = [], now
     if (!/^sha256:[a-f0-9]{64}$/.test(image.version)) throw new Error("Invalid image digest");
     byReference.set(`${image.package}@${image.version}`, image);
     for (const tag of image.tags || []) byReference.set(`${image.package}:${tag}`, image);
-    if (image.package === RUNNER && (image.tags || []).some((tag) => classifyTag(tag) === "other")) {
+    if (isRunnerPackage(image.package) && (image.tags || []).some((tag) => classifyTag(tag) === "other")) {
       protectedVersions.add(image.version);
     }
   }
@@ -56,7 +67,7 @@ export function buildPlan({images, revisions = [], services = [], jobs = [], now
     for (const container of job.spec?.template?.spec?.template?.spec?.containers || []) protect(container.image);
   }
   const tags = {pr: new Set(), revision: new Set()};
-  for (const image of images.filter((item) => item.package === RUNNER)) {
+  for (const image of images.filter((item) => isRunnerPackage(item.package))) {
     for (const tag of image.tags || []) {
       const kind = classifyTag(tag);
       if (kind !== "other") tags[kind].add(tag);
@@ -66,11 +77,11 @@ export function buildPlan({images, revisions = [], services = [], jobs = [], now
   // New tags become eligible only after another successful inventory/refresh.
   const policies = [
     {name: POLICY_NAMES[0], action: {type: "Delete"}, condition: {
-      tagState: "tagged", packageNamePrefixes: ["session-runner"],
+      tagState: "tagged", packageNamePrefixes: ["gcp-runner", "remote-vm-runner", "session-runner"],
       tagPrefixes: [...tags.pr].map((tag) => tag.slice(0, 64)).sort(), olderThan: "172800s",
     }},
     {name: POLICY_NAMES[1], action: {type: "Delete"}, condition: {
-      tagState: "tagged", packageNamePrefixes: ["session-runner"],
+      tagState: "tagged", packageNamePrefixes: ["gcp-runner", "remote-vm-runner", "session-runner"],
       tagPrefixes: [...tags.revision].map((tag) => tag.slice(0, 64)).sort(), olderThan: "604800s",
     }},
     {name: POLICY_NAMES[2], action: {type: "Keep"}, condition: {
@@ -84,7 +95,7 @@ export function buildPlan({images, revisions = [], services = [], jobs = [], now
   for (let index = 0; index < 2; index++) {
     if (!policies[index].condition.tagPrefixes.length) {
       policies[index] = {name: POLICY_NAMES[index], action: {type: "Keep"},
-        condition: {tagState: "untagged", packageNamePrefixes: ["session-runner"]}};
+        condition: {tagState: "untagged", packageNamePrefixes: ["gcp-runner", "remote-vm-runner", "session-runner"]}};
     }
   }
   if (!images.length || !protectedVersions.size) {
@@ -99,7 +110,7 @@ export function buildPlan({images, revisions = [], services = [], jobs = [], now
       policy.condition.packageNamePrefixes.some((prefix) => image.package.slice(REGISTRY.length + 1).startsWith(prefix)) &&
       (image.tags || []).some((tag) => policy.condition.tagPrefixes.some((prefix) => tag.startsWith(prefix))));
     // Native tag/package matching uses prefixes. Refuse collateral matches entirely.
-    if (matchingRules.length && (image.package !== RUNNER || (image.tags || []).some((tag) => classifyTag(tag) === "other"))) {
+    if (matchingRules.length && (!isRunnerPackage(image.package) || (image.tags || []).some((tag) => classifyTag(tag) === "other"))) {
       throw new Error(`Unexpected prefix match: ${image.package}@${image.version}`);
     }
     const matches = matchingRules.filter((policy) => now - created > Number.parseInt(policy.condition.olderThan, 10) * 1000);

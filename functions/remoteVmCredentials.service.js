@@ -11,7 +11,7 @@ const {
 } = require("./agentAuth.service");
 
 const TOKEN_AUDIENCE = "remote-credentials";
-const TOKEN_TTL_MS = 5 * 60 * 1000;
+const TOKEN_TTL_MS = 6 * 60 * 1000;
 const CLOCK_SKEW_MS = 30 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;

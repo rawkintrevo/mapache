@@ -152,7 +152,11 @@ function resolveSessionRunnerImage(session = {}) {
 }
 
 function canonicalRunnerImageReference(session = {}) {
-  return resolveSessionRunnerImage(session)?.image || "";
+  const runnerImage = resolveSessionRunnerImage(session);
+  if (!runnerImage) return "";
+  const digest = String(session.runnerImageDigest || "").trim().match(/^@sha256:[0-9a-f]{64}$/i)?.[0].toLowerCase();
+  if (!digest) return runnerImage.image;
+  return `${runnerImage.image.slice(0, runnerImage.image.lastIndexOf(":"))}${digest}`;
 }
 
 function runnerImageForKey(value) {

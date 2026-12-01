@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 import stat
+import subprocess
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,8 +21,29 @@ class GuestImageTests(unittest.TestCase):
     def setUp(self):
         self.manifest = builder.load_manifest()
 
+    def test_interactive_home_preserves_project_and_noninteractive_cwd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "physical"
+            home.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(home)
+            project = home / "project"
+            project.mkdir()
+            # Substitute only the deployment path to exercise identical logic
+            # without modifying the test machine's real home.
+            script = (ROOT / "interactive-home.sh").read_text().replace("/home/mapache", str(alias))
+            env = {**os.environ, "HOME": str(alias), "PWD": str(home)}
+            for cwd, interactive, expected in [(home, True, alias), (project, True, project), (home, False, home)]:
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-ic" if interactive else "-c",
+                                         script + "\npwd -L"], cwd=cwd, env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), str(expected))
+
     def test_manifest_pins_guest_contract(self):
-        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v1")
+        self.assertEqual(self.manifest["release"], {"imageName": "mapache-remote-guest", "releaseTag": "v7"})
+        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v7")
+        self.assertEqual(self.manifest["runtime"]["source"], "session-runner/Dockerfile.remote-vm-runner")
+        self.assertEqual(self.manifest["runtime"]["sourceVariant"], "remote-vm-runner")
         self.assertEqual(self.manifest["resources"], {
             "vcpus": 2,
             "memoryMiB": 8192,
@@ -60,6 +83,42 @@ class GuestImageTests(unittest.TestCase):
             with self.assertRaises(builder.BuildError):
                 builder.validate_payload(root, self.manifest)
 
+    def test_payload_records_and_verifies_guest_overlay_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runtime/bin").mkdir(parents=True)
+            (root / "session-runner").mkdir()
+            (root / "pi-web-ui/dist/server").mkdir(parents=True)
+            (root / "pi-mcp-adapter").mkdir()
+            (root / "runtime/bin/node").write_bytes(b"node")
+            (root / "runtime/bin/node").chmod(0o755)
+            (root / "session-runner/server.js").write_text("// runner")
+            (root / "pi-web-ui/dist/server/index.js").write_text("// ui")
+            overlay = root / "session-runner/server.js"
+            overlay_hash = builder.sha256_file(overlay)
+            (root / "pi-mcp-adapter/index.ts").write_text("// adapter")
+            (root / "payload.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "sourceImage": "registry.example/runner@sha256:" + "a" * 64,
+                "sourceVariant": "remote-vm-runner",
+                "runnerEntry": "session-runner/server.js",
+                "guestOverlay": {
+                    "schemaVersion": 1,
+                    "sourceCommit": "b" * 40,
+                    "files": [{"path": "session-runner/server.js", "sha256": overlay_hash}],
+                    "buildFiles": [{
+                        "path": "scripts/remote-vm-guest/mapache-guest-bootstrap.sh",
+                        "sha256": builder.sha256_file(ROOT / "mapache-guest-bootstrap.sh"),
+                    }],
+                },
+            }))
+            result = builder.validate_payload(root, self.manifest)
+            self.assertEqual(result["sourceImage"], "registry.example/runner@sha256:" + "a" * 64)
+            self.assertEqual(result["guestOverlay"]["sourceCommit"], "b" * 40)
+            overlay.write_text("// changed")
+            with self.assertRaisesRegex(builder.BuildError, "hash does not match"):
+                builder.validate_payload(root, self.manifest)
+
     def test_base_hash_mismatch_fails_before_qemu(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "base.img"
@@ -81,6 +140,8 @@ class GuestImageTests(unittest.TestCase):
 
     def test_dry_run_contains_persistence_and_upgrade_contract(self):
         result = builder.plan(None, None, Path("guest.qcow2"), self.manifest)
+        self.assertEqual(result["imageName"], "mapache-remote-guest")
+        self.assertEqual(result["releaseTag"], "v7")
         self.assertEqual(result["resources"]["diskGiB"], 40)
         self.assertIn("/var/lib/mapache/workspace/home", result["durablePaths"])
         self.assertEqual(self.manifest["build"]["upgradePolicy"], "new-workspaces-only-unless-explicit-migration")
@@ -93,13 +154,18 @@ class GuestImageTests(unittest.TestCase):
             commands = []
             def run(command, **kwargs):
                 commands.append(command)
+                if command[0] == "qemu-img" and command[1] == "create":
+                    Path(command[4]).write_bytes(b"qcow2 test output")
                 if command[0] == "virt-customize":
                     source, destination = command[command.index("--copy-in") + 1].split(":", 1)
                     self.assertTrue(Path(source).is_dir())
                     self.assertEqual(destination, "/opt/mapache")
                     directories = [command[i + 1] for i, value in enumerate(command) if value == "--mkdir"]
                     self.assertIn("/usr/local/libexec", directories)
+                    self.assertIn("/etc/bash.bashrc:. /etc/mapache-vm/interactive-home.sh", command)
                     self.assertTrue(set(self.manifest["durablePaths"]).issubset(directories))
+                    self.assertIn("ln -s /var/lib/mapache/workspace/workspace /workspace", command)
+                    self.assertIn("ln -sT /var/lib/mapache/workspace/home /home/mapache", command)
                     self.assertIn("grub-install --target=i386-pc /dev/sda && update-grub", command)
                     for i, value in enumerate(command):
                         if value == "--upload":

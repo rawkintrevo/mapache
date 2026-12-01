@@ -6,6 +6,11 @@ on:
       - "session-runner/**"
       - "functions/runnerCatalog.json"
       - "functions/runnerCatalog.helpers.js"
+      - "functions/runnerReleases.json"
+      - "scripts/runner-image-release.mjs"
+      - "scripts/affected-runner-images.mjs"
+      - "scripts/generate-runner-catalog.mjs"
+      - ".github/workflows/runner-images.yml"
   push:
     branches:
       - main
@@ -13,10 +18,15 @@ on:
       - "session-runner/**"
       - "functions/runnerCatalog.json"
       - "functions/runnerCatalog.helpers.js"
+      - "functions/runnerReleases.json"
+      - "scripts/runner-image-release.mjs"
+      - "scripts/affected-runner-images.mjs"
+      - "scripts/generate-runner-catalog.mjs"
+      - ".github/workflows/runner-images.yml"
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the gcp-runner compatibility tag as well as its immutable revision tag
+        description: Publish compatibility tags as well as immutable runner revision tags
         required: true
         default: false
         type: boolean
@@ -30,7 +40,7 @@ concurrency:
 
 jobs:
   detect:
-    name: Detect gcp-runner changes
+    name: Detect runner image changes
     runs-on: ubuntu-latest
     outputs:
       variants: ${{ steps.variants.outputs.variants }}
@@ -49,7 +59,7 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            files=$(git ls-files session-runner functions/runnerCatalog.json functions/runnerCatalog.helpers.js)
+            files=$(git ls-files session-runner functions/runnerCatalog.json functions/runnerCatalog.helpers.js functions/runnerReleases.json scripts/runner-image-release.mjs scripts/affected-runner-images.mjs scripts/generate-runner-catalog.mjs .github/workflows/runner-images.yml)
           else
             files=$(git diff --name-only HEAD^ HEAD)
           fi
@@ -59,10 +69,14 @@ jobs:
           echo "variants=$json" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build gcp-runner
+    name: Build ${{ matrix.variant }}
     needs: detect
     if: needs.detect.outputs.variants != '[]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.detect.outputs.variants) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -82,69 +96,88 @@ jobs:
           PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true) }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          variant="${{ matrix.variant }}"
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            source_tag=$(node scripts/runner-image-release.mjs --variant=gcp-runner --pr="$PR_NUMBER" --sha="$GITHUB_SHA")
-          else
-            source_tag=$(node scripts/runner-image-release.mjs --variant=gcp-runner --sha="$GITHUB_SHA")
-          fi
-          if [ "$EVENT_NAME" = "pull_request" ]; then
+            source_tag=$(node scripts/runner-image-release.mjs --variant="$variant" --pr="$PR_NUMBER" --sha="$GITHUB_SHA")
             skip_upstream_tests=1
           else
+            source_tag=$(node scripts/runner-image-release.mjs --variant="$variant" --sha="$GITHUB_SHA")
             skip_upstream_tests=0
           fi
-          image="us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:${source_tag}"
-          build_id=$(gcloud builds submit session-runner \
-            --async \
-            --config session-runner/cloudbuild.gcp-runner.yaml \
-            --format='value(id)' \
-            --project pi-agents-cloud \
-            --substitutions="_IMAGE=$image,_SKIP_UPSTREAM_TESTS=$skip_upstream_tests")
-          if [ -z "$build_id" ]; then
-            echo "::error::Cloud Build submission did not return a build ID"
+          image=$(node -e 'const fs=require("fs"); const c=JSON.parse(fs.readFileSync("functions/runnerReleases.json")); const v=process.argv[1]; const tag=process.argv[2]; process.stdout.write(`${c.registry}/${c.runners[v].package}:${tag}`)' "$variant" "$source_tag")
+          build_id=""
+          build_url=""
+          digest=""
+          if gcloud artifacts docker images describe "$image" --project pi-agents-cloud >/dev/null 2>&1; then
+            digest=$(gcloud artifacts docker images describe "$image" --project pi-agents-cloud --format='value(image_summary.digest)')
+            build_id="reused:$digest"
+            build_url="existing immutable release"
+            echo "Reusing existing immutable runner release: $image@$digest"
+          else
+            build_id=$(gcloud builds submit session-runner \
+              --async \
+              --config "session-runner/cloudbuild.${variant}.yaml" \
+              --format='value(id)' \
+              --project pi-agents-cloud \
+              --substitutions="_IMAGE=$image,_SKIP_UPSTREAM_TESTS=$skip_upstream_tests")
+            if [ -z "$build_id" ]; then
+              echo "::error::Cloud Build submission did not return a build ID"
+              exit 1
+            fi
+
+            build_url=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(logUrl)')
+            echo "Cloud Build: $build_url"
+            echo "image=$image build=$build_id source=$GITHUB_SHA"
+
+            while true; do
+              build_status=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(status)')
+              echo "Cloud Build $build_id status: $build_status"
+              case "$build_status" in
+                PENDING|QUEUED|WORKING)
+                  sleep 15
+                  ;;
+                SUCCESS)
+                  break
+                  ;;
+                FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED|STATUS_UNKNOWN)
+                  failure_detail=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(failureInfo.detail)')
+                  echo "::error::Cloud Build $build_id finished with status $build_status: ${failure_detail:-No failure detail provided}"
+                  exit 1
+                  ;;
+                *)
+                  echo "::error::Cloud Build $build_id returned unexpected status: $build_status"
+                  exit 1
+                  ;;
+              esac
+            done
+
+            digest=$(gcloud artifacts docker images describe "$image" --project pi-agents-cloud --format='value(image_summary.digest)')
+          fi
+          if ! [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::No valid digest found for runner release $image"
             exit 1
           fi
-
-          build_url=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(logUrl)')
-          echo "Cloud Build: $build_url"
-          echo "image=$image build=$build_id source=$GITHUB_SHA"
-
-          while true; do
-            build_status=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(status)')
-            echo "Cloud Build $build_id status: $build_status"
-            case "$build_status" in
-              PENDING|QUEUED|WORKING)
-                sleep 15
-                ;;
-              SUCCESS)
-                break
-                ;;
-              FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED|STATUS_UNKNOWN)
-                failure_detail=$(gcloud builds describe "$build_id" --project pi-agents-cloud --format='value(failureInfo.detail)')
-                echo "::error::Cloud Build $build_id finished with status $build_status: ${failure_detail:-No failure detail provided}"
-                exit 1
-                ;;
-              *)
-                echo "::error::Cloud Build $build_id returned unexpected status: $build_status"
-                exit 1
-                ;;
-            esac
-          done
-
-          digest=$(gcloud artifacts docker images describe "$image" --project pi-agents-cloud --format='value(image_summary.digest)')
-          if [ -z "$digest" ]; then
-            echo "::error::No digest found for successfully built image $image"
-            exit 1
-          fi
+          immutable="${image%%:*}@${digest}"
+          compatibility="$(node -e 'const fs=require("fs"); const c=JSON.parse(fs.readFileSync("functions/runnerReleases.json")); const v=process.argv[1]; process.stdout.write(`${c.registry}/${c.runners[v].package}:${c.stableTag}`)' "$variant")"
+          record="runner-release-${variant}.json"
+          node -e 'const fs=require("fs"); const variant=process.argv[1]; const image=process.argv[2]; const digest=process.argv[3]; const buildUrl=process.argv[4]; const buildId=process.argv[5]; const record={schemaVersion:1,imageName:image.split(":")[0],tag:image.split(":").pop(),image,immutableReference:`${image.split(":")[0]}@${digest}`,digest,sourceCommit:process.env.GITHUB_SHA,buildUrl,resolvedInputs:{sourceCommit:process.env.GITHUB_SHA,variant,buildConfig:`session-runner/cloudbuild.${variant}.yaml`,cloudBuildId:buildId}}; fs.writeFileSync(process.argv[6], JSON.stringify(record,null,2)+"\\n")' "$variant" "$image" "$digest" "$build_url" "$build_id" "$record"
           echo "image=$image digest=$digest source=$GITHUB_SHA build=$build_url"
           {
-            echo "### Runner image: gcp-runner"
+            echo "### Runner image: ${variant}"
             echo "- Cloud Build: $build_url"
             echo "- Image: \`$image\`"
-            echo "- Digest: \`$digest\`"
+            echo "- Immutable reference: \`$immutable\`"
             echo "- Source: \`$GITHUB_SHA\`"
+            echo "- Stable channel: \`$compatibility\`"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$PUBLISH" = "true" ]; then
-            compatibility="us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:$(node scripts/runner-image-release.mjs --variant=gcp-runner --compatibility=true)"
-            gcloud artifacts docker tags add "$image" "$compatibility" --project pi-agents-cloud
-            echo "published compatibility tag=$compatibility"
+            gcloud artifacts docker tags add "$immutable" "$compatibility" --project pi-agents-cloud
+            echo "published compatibility tag=$compatibility from digest=$digest"
           fi
+
+      - name: Publish release record
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-release-${{ matrix.variant }}
+          path: runner-release-${{ matrix.variant }}.json
+          if-no-files-found: error

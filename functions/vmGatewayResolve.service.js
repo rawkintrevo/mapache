@@ -6,8 +6,11 @@ const {sshPrivateKey} = require("./remoteHost.connection");
 const {normalizeHostAddress, resolveAllowedAddresses} = require("./remoteHost.service");
 const {isRemoteLibvirtRuntime, normalizeRuntimeDescriptor} = require("./runtimeProvider.helpers");
 
-const DEFAULT_AGENT_PORT = 8787;
-const ROUTE_TTL_MS = 10_000;
+// The guest runner is the authenticated gateway target on 8080. The embedded
+// pi-web-ui child remains a loopback-only upstream on 8787 inside the guest.
+const DEFAULT_AGENT_PORT = 8080;
+const ROUTE_TTL_MS = 10_000; // Legacy Compute Engine contract.
+const REMOTE_ROUTE_TTL_MS = 5 * 60 * 1000 + 30_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const HOST_PATTERN = /^[a-z0-9][a-z0-9.-]{0,252}$/;
 const PATH_PATTERN = /^\/(?:agent(?:\/|$)|runner\/health(?:\/)?$)/;
@@ -33,7 +36,7 @@ function createVmGatewayResolveService({db, now = Date.now, allowedGatewayHosts,
     let requestPath = normalizeRequestPath(body.path);
     let pathWorkspaceId = "";
     if (requestPath.startsWith("/workspaces/")) {
-      const match = requestPath.match(/^\/workspaces\/([A-Za-z0-9_-]{1,128})(\/agent(?:\/[^?]*)?)(\?.*)?$/);
+      const match = requestPath.match(/^\/workspaces\/([A-Za-z0-9_-]{1,128})(\/(?:agent(?:\/[^?]*)?|runner\/health\/?))(\?.*)?$/);
       if (!match) throw httpError(404, "not_found");
       pathWorkspaceId = match[1];
       requestPath = match[2] + (match[3] || "");
@@ -74,7 +77,9 @@ function createVmGatewayResolveService({db, now = Date.now, allowedGatewayHosts,
       }
       if (!PATH_PATTERN.test(new URL(requestPath, "https://gateway.invalid").pathname)) throw httpError(404, "not_found");
       if (requestPath === "/runner/health" || requestPath === "/runner/health/") {
-        if (!safeEqual(body.shutdownToken, session.shutdownToken)) throw httpError(404, "not_found");
+        const healthToken = payload.aud === "agent" && String(payload.gen) === String(descriptor.generation) &&
+          verifyBrowserToken(body.token, session.browserAccessTokenSecret, payload, time);
+        if (!healthToken && !safeEqual(body.shutdownToken, session.shutdownToken)) throw httpError(404, "not_found");
       } else if (payload.aud !== "agent" || String(payload.gen) !== String(descriptor.generation)) {
         throw httpError(404, "not_found");
       }
@@ -104,7 +109,7 @@ function createVmGatewayResolveService({db, now = Date.now, allowedGatewayHosts,
         sessionId: String(session.runnerSessionId || payload.sid),
         generation: descriptor.generation,
         bootId: String(session.agentRuntimeBootInstanceId),
-        validUntil: Math.min(time + ROUTE_TTL_MS, payload.exp * 1000),
+        validUntil: Math.min(time + REMOTE_ROUTE_TTL_MS, payload.exp * 1000),
       };
     });
     const addresses = await resolveAllowedAddresses(normalizeHostAddress(route.sshAddress), {resolveHost});
@@ -136,7 +141,10 @@ async function resolveLegacyComputeRoute({db, host, requestPath, body, time}) {
       workspace.state !== "active" || session.state !== "active" ||
       !(workspace.leaseExpiresAt > time) || !(session.leaseExpiresAt > time)) throw httpError(404, "not_found");
   if (requestPath === "/runner/health" || requestPath === "/runner/health/") {
-    if (!safeEqual(body.shutdownToken, credentials.shutdownToken)) throw httpError(404, "not_found");
+    const payload = parseTokenPayload(body.token);
+    const healthToken = payload?.aud === "agent" && String(payload.gen) === String(workspace.generation) &&
+      verifyBrowserToken(body.token, credentials.browserToken, payload, time);
+    if (!healthToken && !safeEqual(body.shutdownToken, credentials.shutdownToken)) throw httpError(404, "not_found");
   } else if (!verifyBrowserToken(body.token, credentials.browserToken, parseTokenPayload(body.token), time)) {
     throw httpError(404, "not_found");
   }
@@ -210,7 +218,7 @@ function gatewayHostAllowed(host, allowed) {
 
 function normalizeRequestPath(value) {
   if (typeof value !== "string" || value.length > 4096 || !value.startsWith("/") || value.startsWith("//") ||
-      value.includes("\\") || /[\x00-\x20\x7f]/.test(value)) throw httpError(400, "invalid_gateway_request");
+      value.includes("\\") || value.includes("..") || /[\x00-\x20\x7f]/.test(value)) throw httpError(400, "invalid_gateway_request");
   let parsed;
   try { parsed = new URL(value, "https://gateway.invalid"); } catch { throw httpError(400, "invalid_gateway_request"); }
   let decodedPath;

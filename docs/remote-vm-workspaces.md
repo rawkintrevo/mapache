@@ -74,14 +74,83 @@ workspace identity. The host is a Linux machine with KVM/QEMU/libvirt and an
 internet-reachable SSH service. The initial host setup targets Ubuntu 22.04;
 that host operating-system choice is independent of the Ubuntu 24.04 LTS guest
 image. Each workspace owns one retained guest and one retained thin-provisioned
-QCOW2 disk sized at 2 vCPU, 8 GiB RAM, and 40 GiB. Sizing changes, disk growth,
-multiple hosts, backups, headed Chrome, and scheduled/idle runtime policies are
+40 GiB QCOW2 disk. Guests default to 2 vCPU and 8 GiB RAM. Disk growth,
+multiple hosts, backups, and scheduled/idle runtime policies are
 follow-up work.
+
+Workspace creation and **Edit workspace** accept 1–64 virtual CPUs and
+1–256 GiB RAM in whole units, subject to host capacity. The workspace API
+stores the desired pair in `resources` and checks host reservations with
+headroom. Saving changes leaves a running guest online. Stop it and then
+start it through Mapache to apply the new size. A stopped guest applies
+changes on its next start. Admission checks capacity again at start, freezes
+the requested size on the operation, and reserves it across offline retries.
+The helper redefines only CPU and memory in the inactive domain XML and uses
+libvirt `host-passthrough` CPU mode so supported host instructions such as
+`pclmulqdq` are available to the guest. The worker checks both resource values
+again after boot. The retained disk and VM identity survive the change. An
+updated helper reconciles this CPU mode on the next stop/start of an existing
+managed guest.
+
+Install the matching root-owned host helper before enabling custom sizes.
+Existing hosts with an older helper still support the default pair. Deploy
+`reconcileRemoteVmOperation`, `provisionQueuedSession`, `vmGatewayResolve_v2`,
+`remoteVmCredentials_v2` and `resizeQueuedSession` before `api` so all consumers
+accept the new descriptor and use workspace settings for remote resizes.
+The guest image and gateway do not require a new revision.
+
+The guest workspace account can use passwordless `sudo` to install packages.
+This grants guest root to both terminal commands and agent processes running as
+`mapache`. To roll out the change, update the host's installed
+`/usr/local/libexec/mapache_guest_config.py`, then stop and start the workspace
+through Mapache so cloud-init applies the new seed to its retained disk.
+
+The terminal hostname comes from the owning workspace name on create or start.
+The lifecycle worker lowercases the name, replaces runs of non-ASCII-label
+characters with a hyphen, trims edge hyphens and limits it to 63 characters.
+An empty result uses the managed guest ID. The host advertises support on
+guest inspection and writes the hostname into NoCloud metadata. Libvirt domain,
+disk and seed paths still use the stable workspace-derived ID. Older helpers
+continue to receive the original configuration. To enable friendly hostnames
+on an existing host, install the updated seed renderer first and then the host
+helper. Stop and start the workspace through Mapache to apply its current name
+to the retained guest. No image rebuild is required.
 
 The guest runs the existing pi-web-ui experience, including its native
 terminal. Mapache does not add a second terminal surface. Guest services have
 no public listener; browser traffic uses the authenticated gateway and the
 host's SSH transport.
+
+### Shared Chrome window
+
+The v4 image starts one sandboxed Chrome desktop alongside pi-web-ui. From
+the upper-right workspace toolbar, select the Chrome icon with the up-right
+arrow to open that display in a new tab. From pi-web-ui, select **Chrome** to watch the agent, type, click, or sign in.
+**Open Chrome** opens the same display in a separate tab. Return to **Agent**
+to use the native terminal. Closing either viewer leaves Chrome running.
+The agent's managed `chrome-devtools` MCP server attaches to the same Chrome
+process over guest loopback. Chrome uses the VM's normal outbound network.
+
+The SSH relay carries viewer assets and VNC WebSocket input under the signed
+workspace agent path. The guest checks the owner, workspace, session, boot,
+generation and current broker admission. The existing relay rechecks authority
+on live sockets. Xvfb uses a Unix socket, and CDP and x11vnc use loopback.
+The profile lives at `/var/lib/mapache/workspace/browser/profile`. The
+retained disk preserves it across a stop/start. The guest runner sends
+`Browser.close` before stopping X so Chrome flushes even newly written
+login cookies. The guest browser runs separately from the system D-Bus
+shutdown notification so logind cannot preempt that flush. The v4 desktop runs inside
+the existing 2-vCPU, 8-GiB guest with Openbox and no taskbar. In the #645
+isolated KVM canary, Chrome, Xvfb, x11vnc and Openbox together used about
+470 MiB of proportional memory with one local form open. This is an idle
+measurement. Browsing workload and tab count affect memory use.
+
+Install v7 beside earlier images and update the managed helper. On start,
+the helper inspects the running domain's actual QCOW2 backing image. Only
+a v4-, v5- or v7-backed guest receives a viewer URL. Earlier disks can continue using
+pi-web-ui. Deploy the API, provisioning worker and remote operation reconciler
+together, plus Hosting for the viewer control. The SSH gateway needs no update.
+See [host setup](./guides/remote-vm-host-setup.md) for installation.
 
 ## Ownership and records
 
@@ -96,7 +165,7 @@ introduced with the implementation):
 | --- | --- | --- |
 | `remoteHosts/{hostId}` | `ownerUid`, display name, address, SSH port, managed username, pinned host-key fingerprint, setup version, readiness state, capacity snapshot, created/updated timestamps, removal tombstone | No private key or credential body in client DTOs. |
 | `users/{uid}/private/remoteHosts/{hostId}` | Host SSH private key reference, key version, revocation state and server-only secret metadata | Stored/read only by the backend secret boundary; never returned to browser, guest, logs or URLs. |
-| `workspaces/{workspaceId}` | Existing workspace fields plus `source.type=remote-libvirt`, `source.hostId`, `runtimeProvider.backend=remote-libvirt`, fixed guest preset, provider state, desired/applied config versions and deletion tombstone | Only IDs and redacted status are public. |
+| `workspaces/{workspaceId}` | Existing workspace fields plus `source.type=remote-libvirt`, `source.hostId`, `runtimeProvider.backend=remote-libvirt`, desired CPU and memory, provider state, desired/applied config versions and deletion tombstone | Only IDs and redacted status are public. |
 | `workspaces/{workspaceId}/sessions/{sessionId}` | Runtime generation, guest identity, access generation, tunnel route reference, lifecycle state and operation reference | Browser/session tokens are short-lived and audience-scoped. |
 | `remoteVmOperations/{operationId}` | UID, workspace/host IDs, operation kind, idempotency key, state, attempt, timestamps, worker lease, safe error code and provider generation | Never include private keys, raw SSH output or arbitrary command text. |
 | `remoteVmRoutes/{routeId}` | Owner/workspace/session IDs, host/guest target selected by the backend, runtime/access generation, expiry and gateway status | The browser receives a signed access URL, never a target address or forwarding authority. |
@@ -136,6 +205,20 @@ The private key is stored in the backend-only Firestore private subtree and is
 deleted on removal. The host registry never starts or deletes a guest; lifecycle
 operations use the separate `remoteVmLifecycle.service.js` adapter.
 
+New remote workspace admission is controlled by the backend-only
+`REMOTE_VM_ADMISSION_ENABLED` Functions environment value. It defaults to
+`false`; `GET /api/remote-hosts` returns the resolved
+`remoteVmAdmissionEnabled` value beside the owner-scoped host list so the
+creation modal can fail closed while the value is loading or disabled. The
+workspace service checks the switch before looking up a host or writing a
+workspace, and accepts both `remote-vm` and `remote-libvirt` aliases only when
+the switch is `true`. The switch is not consulted by host management, gateway
+access, credential renewal, lifecycle start/stop, queued reconciliation, or
+deletion, so turning it off is a creation-only rollback. Deploy the Functions
+reader/enforcement with the value `false`, canary it by setting the value to
+`true`, and roll back by deploying the value `false` again; no existing remote
+workspace or retained disk is migrated.
+
 V1 lifecycle states are `provisioning`, `starting`, `running`, `stopping`,
 `stopped`, `unreachable`, `error`, and `deleting`. `unreachable` means the host
 or tunnel cannot currently be inspected; it does not mean the guest was
@@ -156,12 +239,12 @@ after the operation reaches a terminal state or verified cleanup.
 Each request creates a deterministic operation ID from owner, workspace, kind,
 and idempotency key in `remoteVmOperations/{operationId}`. A transaction checks
 the owner, host readiness, workspace tombstone, fixed guest identity, and host
-capacity before reserving one 2-vCPU/8-GiB/40-GiB entry. Reservations are stored
+capacity before reserving the requested CPU, RAM and 40 GiB of disk. Reservations are stored
 per workspace so stop and verified delete can release exactly the owning entry;
 the transaction never performs a read after its callback returns.
 
 Workers claim an operation lease and use only the managed `mapache-vm` helper
-actions (`inspect`, `create`, `start`, `stop`, `destroy`). A lost SSH response is
+actions (`inspect`, `capacity`, `create`, `resize`, `configure`, `start`, `stop`, `destroy`). A lost SSH response is
 resolved by inspecting the deterministic guest and disk before any side effect
 is retried. Host errors produce `unreachable` and retain the workspace and
 guest; the Firestore trigger retries the same operation after reconnect. Delete
@@ -194,7 +277,7 @@ and its child asset/API/WebSocket paths on the gateway origin.
 `functions/vmGatewayResolve.service.js` is an IAM-only
 `vmGatewayResolve_v2` resolver; it verifies the signed token, owner/workspace
 binding, running runtime generation, ready host, pinned host fingerprint, and
-the fixed `192.168.250.x:8787` guest endpoint. It returns a bounded relay
+the fixed `192.168.250.x:8080` guest runner endpoint. It returns a bounded relay
 authority to the gateway, never to the browser. The private host key is used
 only inside the server-to-server resolver/relay path and is never logged or
 forwarded to the guest.
@@ -209,7 +292,7 @@ when changing this transport contract; session runner revisions are unchanged.
 The relay opens pinned SSH forwarding channels to the managed host, strips
 browser credentials and forwarding headers, and injects the short-lived access
 cookie on the private guest request. HTTP bodies and WebSocket frames stream
-with backpressure. A five-second bounded reauthorization loop closes a route
+with backpressure. A five-minute bounded reauthorization loop for remote SSH routes closes a route
 when the host, guest, owner, session, generation, or deletion state changes;
 gateway/SSH loss closes the route without stopping the guest, and the client
 must request a fresh access URL. The legacy Compute Engine route remains an
@@ -218,7 +301,10 @@ For an authorized remote guest GET containing `mapache_access`, the gateway
 sets a Secure, HttpOnly, SameSite=None cookie scoped to
 `/workspaces/{workspaceId}/agent` and redirects
 to the same URL without the token. This permits the following asset and
-WebSocket requests to authenticate. Invalid tokens never set a cookie; every
+WebSocket requests to authenticate. The bootstrap redirect preserves only the
+parent origin with `Referrer-Policy: strict-origin-when-cross-origin`, which
+allows the embedded pi-web-ui to emit its readiness message without exposing
+the token-bearing URL as a referrer. Invalid tokens never set a cookie; every
 subsequent request still checks current session authority and token expiry.
 The resolver also requires the URL workspace to equal the signed token's `wid`;
 namespaced paths cannot select legacy Compute routes. `vm-gateway/workspacePaths.js`
@@ -257,6 +343,11 @@ handshake instead of exhausting the host's unauthenticated SSH connection limit.
 The private hop uses HTTP, so its synthesized Origin uses HTTP as well; the
 resolver validates the public HTTPS origin before forwarding. Rejected upgrade
 responses close with a denial instead of leaving the browser handshake pending.
+
+For a workspace-scoped signed GET to `/runner/health`, the proxy validates
+the Hosting origin, resolves the signed workspace token, and forwards the
+request to the guest without a cookie bootstrap redirect. The response allows
+credentialed reads from that specific parent origin.
 
 Deploy the resolver with `firebase deploy --only functions:vmGatewayResolve_v2
 --project pi-agents-cloud`. Build and deploy `vm-gateway/Dockerfile` to the
@@ -334,7 +425,7 @@ guest first stops it; the retained filesystem is preserved.
 
 Cloud-init installs a root-only `guest.env` and a network setup unit that
 selects the private DHCP address on each boot before starting the runner on
-port 8787. A new configuration changes cloud-init's instance ID. Host startup
+port 8080. A new configuration changes cloud-init's instance ID. Host startup
 waits for a DHCP lease, and the worker verifies the configured identity before
 marking the guest running. The broker continues to require the session's
 running state, generation, and boot identity. Host deletion removes seed,
@@ -344,19 +435,30 @@ accepts the full managed address range. Deploy API and both provisioning and
 remote-operation workers together; existing Cloud Run runners do not need
 new revisions. Live guest boot and broker readiness remain the rollout gate.
 
-The checked-in `scripts/remote-vm-guest/manifest.json` defines guest image
-`ubuntu-24.04-v1`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
+The checked-in `scripts/remote-vm-guest/manifest.json` defines the
+`mapache-remote-guest` release contract. The current stable tag is `v7`,
+backed by Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
 thin-provisioned QCOW2 disk. `build-image.py` verifies the dated Ubuntu cloud
 image SHA-256 before producing a standalone QCOW2, validates an immutable
-`gcp-runner` payload, and records a sidecar manifest with the source and
-payload hashes. `prepare-payload.sh` requires a content-addressed runner image;
-mutable tags are not accepted.
+`remote-vm-runner` payload, and records a sidecar manifest with the base,
+upstream digest, guest release tag, payload provenance, and output hash. The
+VM packaging entry point requires a content-addressed
+`remote-vm-runner@sha256:...` image; mutable tags are not accepted.
+
+`release-catalog.json` is the host-owned selector. It maps the stable guest
+name and release tag to an immutable local QCOW2 filename and retains v4/v5/v6
+compatibility entries for inspection and rollback. The helper verifies the
+selected file before creating a new overlay; existing overlays continue to use
+the backing path recorded in their domain XML. Promotion or rollback changes
+the selector only and never renames, replaces, or rebases a live backing
+image.
 
 The payload reuses the pinned `pi-web-ui-v1` runtime and session runner, so the
 guest has the existing pi-web-ui experience and native terminal protocol. The
 guest systemd unit binds the runner to the lifecycle-assigned
-`192.168.250.x` address, keeps pi-web-ui's upstream child on `127.0.0.1:8787`,
-and disables Chrome for v1. The bootstrap fails closed for a public/loopback
+`192.168.250.x:8080` address, keeps pi-web-ui's upstream child on
+`127.0.0.1:8787`,
+and starts one connected Chrome desktop. The bootstrap fails closed for a public/loopback
 listener, an unexpected retained-disk root, an unsupported runtime version, or
 missing payload files. `/etc/mapache-vm/guest.env` is written only after guest
 creation; no owner, host, Firebase, model-provider, or SSH credentials are
@@ -402,7 +504,7 @@ design.
 
 `functions/remoteVmCredentials.service.js` exposes the token-gated
 `remoteVmCredentials_v2` broker used by remote guests. A guest signs a
-five-minute `remote-credentials` token with its session browser-access secret;
+six-minute `remote-credentials` token with its session browser-access secret;
 the broker re-reads the owner/workspace/session records and fences the request
 by the current remote runtime generation and boot identity before returning
 material. It returns only the selected Pi/provider entries, selected generic
@@ -458,7 +560,7 @@ The v1 work is deliberately split so each ticket has one owner boundary:
 | #642 | Existing `/app` workspace creation, list, lifecycle and capability UI (implemented) |
 | #643 | Rollout gate, real-host QA, deployment, rollback and release evidence |
 
-Deferred policies, headed Chrome, custom resources, disk growth, multiple hosts,
+Deferred policies, disk growth, multiple hosts,
 backups/recovery and image slimming are tracked under #633. No child ticket
 may change Blank, GitHub, legacy SSH or Compute Engine behavior as an incidental
 way to implement remote-libvirt.
@@ -470,6 +572,8 @@ payload's relocated module directory and excludes ssh2's test fixtures.
 The builder uses `virt-resize` to expand the pinned image's root partition
 and filesystem before installing the payload, and creates all durable
 directories before systemd enters the runtime working directory.
+The guest also exposes `/workspace` as a symlink to the retained workspace
+directory, matching the managed pi-web-ui project root without duplicating data.
 It reinstalls BIOS GRUB and regenerates the menu after resizing: GPT partition
 renumbering otherwise leaves an obsolete GRUB prefix and stops at rescue mode.
 The v1 image masks unused Snap services so network-dependent Snap seeding cannot
@@ -501,6 +605,43 @@ preservation of unrelated host VMs. Existing Cloud Functions deploy commands
 must use `--project pi-agents-cloud` and the mandated service accounts.
 
 ### Release-gate runbook (#643)
+
+Remote guest startup initializes `.mapache-vm-disk.json` before starting the
+runner. `session-runner/lib/remoteGuestDisk.js` binds the host-created disk to
+the root-owned seed's workspace/owner identity, accepts only the image's known
+directory layout for first initialization, and refuses an existing foreign
+marker. Generic retained-disk mount validation still rejects unmarked nonempty
+volumes. The bootstrap never replaces an established disk identity.
+
+Home guests have no Firebase service-account credentials. The server selects
+`remoteWorkspaceAuthority.js` instead of the Cloud Run Firestore authority.
+It validates the lifecycle-issued boot/session/generation through the existing
+credential broker every five minutes, caps local admission at five minutes plus
+thirty seconds (and never beyond the broker response expiry),
+and stops pi-web-ui on denial, transport failure or expiry. The remote-only
+`remoteAuthorityLoss.js` handler then exits the runner with status 1, including
+when agent shutdown fails or exceeds five seconds. Systemd's existing
+`Restart=on-failure`/`RestartSec=5` policy retries the full bootstrap; every retry
+must obtain current broker admission before starting pi-web-ui. Continued
+revocation stays unavailable, while a transient outage can recover without a
+manual VM restart. It issues no agent-task resume command and does not change boot identity.
+The guest unit cleans up remaining processes before starting its replacement.
+A released boot
+cannot be readmitted by a late response. Broker requests have a ten-second
+deadline. The host enforces the one-VM-per-workspace invariant; the broker fences
+superseded boot identities. Lifecycle state remains control-plane-owned.
+Guest activity helpers do not write Firestore, broker-filtered credentials do
+not re-read account selection directly, and native model choices remain on the
+retained disk. Cloud Run authority and telemetry are unchanged.
+
+These fixes require an updated guest payload, bootstrap and systemd unit.
+Quote the entire `RUNNER_CAPABILITIES` assignment in the unit so systemd retains
+the JSON quotes, and use the retained home for user-installed executables.
+Existing guests need an explicitly stopped, backed-up offline update; never
+overwrite a base image while any retained QCOW2 overlay still references it.
+Updating only Cloud Functions cannot repair an already-created guest disk.
+Standard Cloud Run services do not need a new revision for the remote-only
+branches, and these guest changes do not require a Functions deployment.
 
 Operation completion must read workspace/session/host reservation records before
 any transaction writes. Stop/delete/cancellation release capacity inside that
@@ -576,3 +717,81 @@ admission at the same configuration boundary. Do not remove the remote
 provider dispatch, gateway, host key material or guest disks during rollback;
 existing workspaces need those paths to stop, reconnect or finish deletion.
 
+
+### Interactive terminal home spelling
+
+pi-web-ui canonicalizes terminal working directories before spawning Bash.
+The remote guest sources `scripts/remote-vm-guest/interactive-home.sh` from
+`/etc/bash.bashrc`: if an interactive shell is already at the directory named
+by `/home/mapache`, it runs `cd -L "$HOME"`. Selected project directories are
+not changed. `pwd` shows the logical home while `pwd -P` still shows the durable
+backing directory. No bind mount or upstream patch is needed; GCP is unchanged.
+
+For an existing remote guest, install the file at
+`/etc/mapache-vm/interactive-home.sh` and source it once from `/etc/bash.bashrc`.
+This is a **guest-side** change, not a libvirt-host change. It takes effect in
+new Bash terminals without a reboot. Do not overwrite any existing QCOW2 base
+image to deploy this shell configuration. Reverting the v6 defaults does not
+undo a v6 image or mount already installed on a host or guest; inventory those
+before any runtime rollback and keep backing images referenced by existing disks.
+
+
+### Five-minute remote authorization renewal (#743)
+
+`session-runner/lib/remoteWorkspaceAuthority.js` renews guest admission every
+300 seconds. Its 330-second local deadline leaves room for the existing
+10-second broker request deadline. Both credential signers/verifiers use a
+six-minute token lifetime; the broker still caps its response at token expiry.
+A failed renewal still stops the agent immediately. This reduces check frequency;
+it does not add retry-on-failure behavior.
+
+`functions/vmGatewayResolve.service.js` issues remote SSH authority for at most
+330 seconds, capped by the browser token expiry. `vm-gateway/proxy.js` renews
+those live routes every 300 seconds, sooner for shorter remaining leases.
+Every new HTTP/WebSocket request still requires authorization. Existing
+Compute Engine routes keep their 10-second leases and five-second checks.
+SSH transport keepalives remain at five seconds; they are not authorization
+checks. Revocation of an already admitted remote guest/socket can now take
+roughly five minutes to be observed, with a hard 330-second admission ceiling.
+Explicit denial at a check still closes access immediately.
+
+Rollout order matters: deploy the gateway accepting the longer leases first,
+then `vmGatewayResolve_v2` and `remoteVmCredentials_v2`, then updated guest
+payloads. The gateway remains compatible with an old resolver's short leases;
+the broker accepts older five-minute guest tokens. Deploy the credential broker
+before installing guests that issue six-minute tokens. Roll back guests before
+rolling back the broker, and roll back the resolver before the gateway.
+
+Existing retained VMs do not receive runtime files through a stop/start or a
+host-helper update. Apply the two changed guest files
+`session-runner/lib/remoteCredentials.service.js` and
+`session-runner/lib/remoteWorkspaceAuthority.js` to their matching installed
+payload under `/opt/mapache/payload/session-runner/lib/` during a stopped,
+backed-up guest maintenance window, then start through Mapache. New images use
+the updated source through the existing VM payload preparation workflow. Never
+overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
+session runners do not need a new revision; the gateway does.
+
+
+### v7 stable guest release (#746)
+
+New remote VMs select the `mapache-remote-guest` release tag `v7`, containing
+the five-minute authorization renewal from #743 and the current minimal
+interactive Bash home-path rule. The host catalog keeps v4/v5/v6/v7 entries;
+a v6 entry is compatibility metadata and is not selected unless an inventory
+proves that the artifact exists. Functions records both the selected release
+hint and the observed backing release, without treating a queued default as
+proof of deployment.
+
+Build with the immutable remote-runner payload workflow, recording the source
+image digest, committed overlay hashes and final image checksum. Install a
+new QCOW2 beside prior releases, verify its sidecar, then update the host
+catalog's stable selector. Merging code or deploying Functions alone does not
+install a guest image on the remote host. Existing guests retain their original
+backing file; rollback changes only the selector for future overlays.
+
+Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
+`resizeQueuedSession`, `vmGatewayResolve_v2` and `remoteVmCredentials_v2` for the
+shared provider/default and inspection changes. Standard Cloud Run session
+runners need no new revision; the gateway renewal revision from #743 is already
+compatible. Keep all image files referenced by existing overlays.

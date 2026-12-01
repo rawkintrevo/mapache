@@ -1,6 +1,6 @@
 "use strict";
 
-const {applyMapacheToolPath, isolateRunnerGoogleCredentials} = require("./lib/runnerEnvironment");
+const {applyMapacheToolPath, configureHomeAlias, isolateRunnerGoogleCredentials} = require("./lib/runnerEnvironment");
 const runnerEnvironment = isolateRunnerGoogleCredentials();
 const {takeBrowserEgressConfig, createBrowserEgress} = require("./lib/browserEgress");
 const browserEgressConfig = takeBrowserEgressConfig();
@@ -59,10 +59,13 @@ const {createAutomationExecutionService} = require("./lib/automationExecution.se
 const {createAutomationAgentApiService} = require("./lib/automationAgentApi.service");
 const {createAgentCheckpointRestoreService} = require("./lib/agentCheckpointRestore.service");
 const {createWorkspaceAuthority} = require("./lib/workspaceAuthority");
+const {createRemoteWorkspaceAuthority} = require("./lib/remoteWorkspaceAuthority");
+const {createRemoteAuthorityLossHandler} = require("./lib/remoteAuthorityLoss");
 const {createQaFaultHarness} = require("./lib/qaFaultHarness");
 const {isAutomationRuntime} = require("./lib/runtimePaths");
 
 const config = createConfig(runnerEnvironment);
+configureHomeAlias(config);
 applyMapacheToolPath(config);
 config.browserEgressEnabled = Boolean(browserEgressConfig);
 const browserAccess = createBrowserAccessVerifier({
@@ -91,13 +94,15 @@ const vncBridge = createVncBridge({host: config.chromeVncHost, port: config.chro
 const preview = createPreviewService(config, {browserQa});
 let piWebUi = null;
 let automationExecution = null;
-const workspaceAuthority = createWorkspaceAuthority({
+const remoteCredentials = createRemoteCredentialsService(config);
+const workspaceAuthority = (config.remoteGuestMode === true ? createRemoteWorkspaceAuthority : createWorkspaceAuthority)({
   admin,
   config,
   db,
-  onLost: () => piWebUi?.stop?.(),
+  remoteCredentials,
+  onLost: config.remoteGuestMode === true ?
+    createRemoteAuthorityLossHandler({stop: () => Promise.allSettled([piWebUi?.stop?.(), chromeRuntime.stop()])}) : () => piWebUi?.stop?.(),
 });
-const remoteCredentials = createRemoteCredentialsService(config);
 const activity = createActivityService({
   admin,
   db,
@@ -244,6 +249,14 @@ const runnerLifecycle = createRunnerLifecycleCoordinator({
   workspaceSync,
 });
 
+const {createRemoteChromeAccess} = require("./lib/remoteChromeAccess");
+const remoteChrome = createRemoteChromeAccess({config, agentAccess, workspaceAuthority});
+if (config.remoteGuestMode && config.chromeEnabled) {
+  app.use("/browser", (_req, res) => res.sendStatus(404));
+  app.use("/agent/chrome", remoteChrome.requireAccess, express.static("/opt/mapache/payload/novnc", {
+    fallthrough: false, redirect: false, index: false,
+  }));
+}
 app.use("/agent", agentGateway.handle);
 app.use(express.json());
 app.use(
@@ -314,11 +327,12 @@ browserWss.on("connection", (socket) => {
 
 server.on("upgrade", createWebSocketUpgradeRouter({
   agentWebSocket: agentWebSocket.handleUpgrade,
+  hasRemoteChromeAccess: remoteChrome.allowed,
   metricsWss: resourceMetricsSocket.server,
   shellWss,
   terminalWss: wss,
   browserWss,
-  hasBrowserAccess,
+  hasBrowserAccess: (req) => !config.remoteGuestMode && hasBrowserAccess(req),
   hasMetricsAccess: hasBrowserAccess,
   hasShellAccess: hasBrowserAccess,
 }));

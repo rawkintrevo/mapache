@@ -228,23 +228,26 @@ recovery, and rollback constraints.
 ## Runner Images
 
 The supported runner image is built from `session-runner/Dockerfile.gcp-runner`
-and published as:
+and published under the stable package name:
 
 ```text
-us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner
+us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:stable
 ```
 
-Release automation also publishes immutable `gcp-runner-<source-commit>` tags.
-The former `pi-chrome` key and
-`us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:pi-chrome`
-tag remain a temporary compatibility alias for persisted sessions and rollback.
-`functions/runnerCatalog.helpers.js` maps that key/tag to the canonical
-`gcp-runner` image before provisioning, restart, resize, or automation launch;
-new session documents always persist the canonical key/tag. A running service
-keeps its existing digest until it is explicitly restarted or recreated.
-Registry cleanup recognizes both release prefixes and keeps deployed digests;
-remove the legacy alias only after old services and revisions are drained and
-the rollback window has ended.
+Release automation keeps that package name stable and publishes immutable
+`sha-<full-source-commit>` tags plus short-lived `pr-<number>-<source-commit>`
+tags. The `stable` channel is promoted from the already-built digest; it is
+never rebuilt during promotion. The remote VM payload uses the separate
+`remote-vm-runner` package name.
+
+The former `session-runner:gcp-runner` and `session-runner:pi-chrome` refs
+remain explicit compatibility aliases for persisted sessions and rollback.
+`functions/runnerCatalog.helpers.js` maps those refs to the canonical
+`gcp-runner` offering before provisioning, restart, resize, or automation
+launch. A session with a recorded `runnerImageDigest` uses the immutable
+package digest for subsequent execution, while freshness compares it with the
+current stable channel. Registry cleanup recognizes both canonical packages
+and transitional aliases and keeps deployed/rollback digests.
 
 Chrome desktop bootstrap waits for Xvfb to accept a real X client connection before launching
 x11vnc or Chromium. x11vnc starts first after that readiness gate, so the loopback VNC listener
@@ -253,11 +256,11 @@ processes, loopback VNC, and CDP to be ready before it opens the session HTTP po
 this bootstrap path require a rebuilt `gcp-runner` revision; existing Cloud Run services retain
 their bundled startup behavior until restarted or recreated.
 
-The `gcp-runner` build packages the managed pi-web-ui `0.122.0` runtime under
+The `gcp-runner` build packages the latest stable pi-web-ui runtime under
 `/opt/mapache/pi-web-ui` with `@earendil-works/pi-coding-agent` `1.6.0`.
 `session-runner/upstream/pi-web-ui/buildInputs.mjs` resolves the GitHub stable
-release and npm registry metadata before every Cloud Build cache lookup, then
-rejects source or SDK drift from the versions recorded in `manifest.json`. It
+release and npm registry metadata before every Cloud Build cache lookup, and
+uses the resolved tag and commit as the upstream build input. It
 records the source archive and required-file hashes, resolves the resulting
 lockfile dependency tree, and hashes the managed patches, builder scripts,
 Docker toolchain, platform, and build options into a content-addressed cache
@@ -600,6 +603,12 @@ output, and Git metadata are namespaced by `sessionId`/`runId` below
 `/var/lib/mapache/runtimes/{identity}`. Private roots reject symlinked
 ancestors before materialization, and private home/session archive targets are
 disabled; the shared `/workspace` mount remains the user worktree only.
+Workspace shells and the Pi process use `/home/mapache` as `$HOME` in private
+and retained-disk runtimes. The runner links it to the current workspace's
+retained home or the private runtime's home. The remote VM image builder
+creates the link during guest provisioning because the guest runner cannot
+write to `/home`. Paths used for storage and restore use the backing directory.
+
 The runner also owns a 0600 `automation-agent.sock` Unix socket in that private
 runtime root for the managed MCP process. Its adapter keeps the five-minute
 automation API token in memory, refreshes it with the runner-only shutdown
@@ -812,7 +821,7 @@ The runner stages and sanitizes legacy and inherited profiles before restore, th
 
 The Chrome DevTools MCP package is baked into both Chrome images at `chrome-devtools-mcp@1.6.0`. The runner materializes a reserved `chrome-devtools` MCP server with `--browser-url http://127.0.0.1:9222`, disables usage statistics/update checks, and attaches to the existing browser rather than launching another one. Chrome-image QA uses Playwright `connectOverCDP`; it closes only the temporary QA page and writes its normal reports under `$MAPACHE_QA_DIR`.
 
-The authenticated `/agent` gateway returns `Referrer-Policy: strict-origin-when-cross-origin` so the embedded pi-web-ui can validate the parent origin for its postMessage access bridge. It still strips `referer`, `origin`, cookies, and access query parameters before forwarding requests to the private upstream UI. Checkpoint restore validates Pi settings as JSON objects while accepting array-shaped UI catalogs such as `ui/subagent-templates.seeded.json`.
+The authenticated `/agent` gateway returns `Referrer-Policy: strict-origin-when-cross-origin` so the embedded pi-web-ui can validate the parent origin for its postMessage access bridge. The SSH VM gateway's token-to-cookie bootstrap redirect uses the same origin-only policy; `no-referrer` there would erase the parent origin before the iframe can emit `mapache.agent.ready` and leave the Mapache shell stuck on **Loading Agent**. The token-bearing query is removed from the redirect location, and both gateways strip `referer`, `origin`, cookies, and access query parameters before forwarding requests to the private upstream UI. Checkpoint restore validates Pi settings as JSON objects while accepting array-shaped UI catalogs such as `ui/subagent-templates.seeded.json`.
 
 The `gcp-runner` Dockerfile runs `bin/check-chrome-runtime.js` and `bin/chrome-smoke.js` during image construction. The smoke check is bounded and credential-free: it verifies CDP, loopback VNC, multiple page targets, browser cookie/local-storage interaction, profile file creation, and clean desktop shutdown. Profile archive restore and restart behavior remain covered by runner persistence tests and the canary checklist.
 
@@ -862,18 +871,21 @@ JSONL history is captured and restored as storage state, but the runner does not
 tail it into a second Chat UI or inject prompts through a Mapache Chat socket.
 The only managed child is the upstream pi-web-ui process on the marked path.
 
-Remote-libvirt guests reuse the same managed process and health contract. The
-guest image sets `MAPACHE_RUNTIME_PROVIDER=remote-libvirt`, which selects the
+Remote-libvirt guests use the dedicated `session-runner/Dockerfile.remote-vm-runner`
+image and the versioned `scripts/remote-vm-guest/manifest.json` contract. The
+image sets `MAPACHE_RUNTIME_PROVIDER=remote-libvirt`, which selects the
 retained-disk path in `lib/config.js`, and passes a lifecycle-assigned
 `RUNNER_BIND_HOST` so the HTTP/WebSocket server listens only on the private
-libvirt interface. The image does not change the upstream child listener:
-pi-web-ui remains on loopback port 8787 and the canonical runner health route is
-`/runner/health`. Remote guests set capabilities to terminal-only in v1; Chrome,
-Preview, and Cloud Storage checkpoint loops are not part of this image.
-Building the guest image does not replace an existing Cloud Run revision; it is
-an additional versioned artifact consumed only by the remote-libvirt provider.
-Changes to the shared runner still require the normal `gcp-runner` rebuild and
-revision rollout described below.
+libvirt interface. The upstream pi-web-ui release is built without the GCP
+`managed-keel` integration patch. It still opens the existing pi-web-ui Agent
+surface and native terminal, starts the shared Chrome desktop, and uses the
+same loopback pi-web-ui listener and `/runner/health` route. Preview, browser
+QA, Cloud Storage checkpoint loops, and installation-skill seeding are disabled
+or absent from this image. The GCP automation MCP and Google Workspace MCP
+bundles are also excluded pending an explicit VM capability decision. Building
+the guest image does not replace an
+existing Cloud Run revision; it is an additional versioned artifact consumed
+only by the remote-libvirt provider.
 
 ## Managed gcp-runner runtime
 

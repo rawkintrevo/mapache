@@ -12,6 +12,7 @@ import os
 import shutil
 import io
 import json
+import xml.etree.ElementTree as ET
 from contextlib import ExitStack
 from functools import partial
 
@@ -31,6 +32,17 @@ installer = load("install")
 
 
 class HostToolTests(unittest.TestCase):
+    def test_resize_validates_input_and_requires_power_off_before_define(self):
+        with patch.object(helper, "virsh") as virsh:
+            for cpu, memory in [(True, 2048), (0, 2048), (3, 2000), (65, 2048), (3, 263168)]:
+                with self.assertRaisesRegex(ValueError, "invalid guest resources"):
+                    helper.resize_guest("mapache-ws-test", {"vcpus": cpu, "memoryMiB": memory})
+            virsh.assert_not_called()
+            virsh.return_value.stdout = "running"
+            with self.assertRaisesRegex(ValueError, "stop the managed guest"):
+                helper.resize_guest("mapache-ws-test", {"vcpus": 3, "memoryMiB": 4096})
+            self.assertEqual(virsh.call_count, 1)
+
     def test_configure_refuses_live_guest_and_bounds_stdin(self):
         from test_guest_config import configuration
         stream = SimpleNamespace(buffer=io.BytesIO(json.dumps(configuration()).encode()))
@@ -59,11 +71,41 @@ class HostToolTests(unittest.TestCase):
             result = subprocess.run(["virt-xml-validate", str(path), "domain"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_existing_guest_gets_host_cpu_passthrough_without_changing_disk(self):
+        guest_id = "mapache-ws-cpu-check"
+        domain = ET.fromstring(helper.guest_xml(guest_id))
+        domain.remove(domain.find("cpu"))
+        original_disk = domain.find("./devices/disk/source").get("file")
+        defined_xml = None
+
+        def virsh_result(action, *args, **kwargs):
+            nonlocal defined_xml
+            if action == "domstate":
+                return SimpleNamespace(stdout="shut off")
+            if action == "dumpxml":
+                return SimpleNamespace(stdout=ET.tostring(domain, encoding="unicode"))
+            if action == "define":
+                defined_xml = ET.fromstring(Path(args[0]).read_text())
+                return SimpleNamespace(stdout="")
+            raise AssertionError(f"unexpected virsh action {action}")
+
+        with patch.object(helper, "virsh", side_effect=virsh_result):
+            self.assertTrue(helper.ensure_host_cpu_passthrough(guest_id))
+        self.assertEqual(defined_xml.find("cpu").get("mode"), "host-passthrough")
+        self.assertEqual(defined_xml.find("./devices/disk/source").get("file"), original_disk)
+
+    def test_release_catalog_selects_stable_tag_without_following_symlinks(self):
+        tag, release = helper.selected_release()
+        self.assertEqual(tag, "v7")
+        self.assertEqual(release["imageVersion"], "ubuntu-24.04-v7")
+        self.assertEqual(helper.image_path_for_release(release), helper.IMAGE_DIR / "ubuntu-24.04-v7.qcow2")
+        self.assertEqual(helper.image_version_for_path(helper.IMAGE_DIR / "ubuntu-24.04-v6.qcow2"), "ubuntu-24.04-v6")
+
     def test_status_checks_network_and_base_image_before_admitting_host(self):
         for active, readable, expected in [(False, True, False), (True, False, False), (True, True, True)]:
             def runner(command, **kwargs):
                 return SimpleNamespace(returncode=0, stdout=f"Active: {'yes' if active else 'no'}\n")
-            with patch.object(helper.os, "access", return_value=readable), patch.object(helper.Path, "exists", return_value=True), patch.object(helper.shutil, "which", return_value="/usr/bin/cloud-localds"):
+            with patch.object(helper.os, "access", return_value=readable), patch.object(helper.Path, "exists", return_value=True), patch.object(helper, "selected_image_ready", return_value=readable), patch.object(helper.shutil, "which", return_value="/usr/bin/cloud-localds"):
                 self.assertEqual(helper.handle(["status"], runner=runner)["ready"], expected)
 
     def test_install_creates_readable_public_key_and_restricted_account(self):
@@ -175,6 +217,7 @@ class HostToolTests(unittest.TestCase):
         self.assertIn("<name>mapache-ws-abc123</name>", xml)
         self.assertIn("/var/lib/mapache-vm/disks/mapache-ws-abc123.qcow2", xml)
         self.assertIn("<vcpu placement=\"static\">2</vcpu>", xml)
+        self.assertIn('<cpu mode="host-passthrough"/>', xml)
         with self.assertRaises(ValueError):
             helper.handle(["capacity", "mapache-ws-abc123"])
 
@@ -182,7 +225,14 @@ class HostToolTests(unittest.TestCase):
             returncode = 0
             stdout = "State: running\nAutostart: disable\n"
 
+        backing_image = helper.IMAGE_PATH
+
         def runner(command, **kwargs):
+            if "dumpxml" in command:
+                xml = helper.guest_xml("mapache-ws-abc123").replace(
+                    '<target dev="vda"',
+                    f"<backingStore><source file='{backing_image}'/></backingStore><target dev=\"vda\"")
+                return SimpleNamespace(returncode=0, stdout=xml)
             if "domifaddr" in command:
                 self.assertEqual(command[-2:], ["--source", "lease"])
                 return SimpleNamespace(returncode=0, stdout="vnet0 52:54:00:aa:bb:cc ipv4 192.168.250.42/24\n")
@@ -190,9 +240,20 @@ class HostToolTests(unittest.TestCase):
 
         observed = helper.handle(["inspect", "mapache-ws-abc123"], runner=runner)
         self.assertTrue(observed["exists"])
+        self.assertTrue(observed["supportsWorkspaceHostname"])
+        self.assertEqual(observed["guestImageVersion"], helper.IMAGE_VERSION)
         self.assertEqual(observed["state"], "running")
         self.assertFalse(observed["autostart"])
         self.assertEqual(observed["guestIp"], "192.168.250.42")
+        backing_image = helper.IMAGE_DIR / "ubuntu-24.04-v5.qcow2"
+        legacy_v5 = helper.handle(["inspect", "mapache-ws-abc123"], runner=runner)
+        self.assertEqual(legacy_v5["guestImageVersion"], "ubuntu-24.04-v5")
+        backing_image = helper.IMAGE_DIR / "ubuntu-24.04-v4.qcow2"
+        legacy_v4 = helper.handle(["inspect", "mapache-ws-abc123"], runner=runner)
+        self.assertEqual(legacy_v4["guestImageVersion"], "ubuntu-24.04-v4")
+        backing_image = helper.IMAGE_DIR / "ubuntu-24.04-v2.qcow2"
+        legacy = helper.handle(["inspect", "mapache-ws-abc123"], runner=runner)
+        self.assertIsNone(legacy["guestImageVersion"])
 
     def test_readiness_reports_missing_host_capabilities_without_mutation(self):
         class Result:

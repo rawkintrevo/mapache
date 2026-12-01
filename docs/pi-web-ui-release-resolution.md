@@ -11,20 +11,22 @@ are recorded only in `build-info.json`.
 
 ## v0.128 managed integration (#676)
 
-The active target is upstream release
+The active target is the stable Keel release
 [v0.128.0](https://github.com/xing-shuyin/keel/releases/tag/v0.128.0), commit
-`e3e485691a58c551294a7fc33ed327f963df3a5f`, package `keel-agent`, with the
-Pi SDK resolved from the `latest` channel and the managed `pi-mcp-adapter`
-compatibility contract retained.
+`e3e485691a58c551294a7fc33ed327f963df3a5f`, package `keel-agent`. The builder
+resolves that release at build time from Keel's stable release API; there is
+no pinned-release fallback. The Pi SDK remains resolved from the `latest`
+channel and the managed `pi-mcp-adapter` compatibility contract is retained.
 
 The active manifest applies only
-`session-runner/upstream/pi-web-ui/patches/managed-v0128.patch`. This combined
+`session-runner/upstream/pi-web-ui/patches/managed-keel.patch`. This combined
 patch was generated against a clean v0.128.0 source and applies with strict
 `git apply --check`; it contains the managed core engine bridge, run
 controller, bounded drain, workspace-request continuation, native Goal
 persistence/restore/resume, model catalog, managed credentials/reference
-handling, embedding bridge, and their regression tests. The older
-`managed-v0123-*` patches remain historical audit artifacts and are not
+handling, embedding bridge, and their regression tests. The managed source
+overlay is installed separately after patching. The older `managed-v0123-*`
+and `managed-v0128.patch` files remain historical audit artifacts and are not
 stacked or applied by the manifest.
 
 Validation has passed `npm run typecheck`, `npm run build`, the focused
@@ -507,3 +509,20 @@ required for new sessions, while existing services retain their current image
 until restarted or recreated. No Cloud Functions deployment is required, but
 the published image digest and release/build descriptor must be recorded in
 the rollout note.
+
+## Keel runner integration
+
+Builds resolve the current stable release before checking the artifact cache.
+The upstream package is named `keel-agent`. Mapache-owned source modules and
+their tests live under `session-runner/upstream/pi-web-ui/managed/`; the
+builder copies them into the upstream tree and includes each file in the cache
+key. `patches/managed-keel.patch` connects those modules to the Keel session
+opener, HTTP server, control socket and embedded web UI. A new upstream file
+at the same path as an owned module causes a build error before compilation.
+
+GCP runners use the resulting runtime in their container. Remote libvirt VMs
+have a separately versioned guest image. Its payload builder extracts the web
+runtime from a selected runner image digest. Publishing a runner candidate
+does not update retained VM disks or install a new guest on a host.
+
+Release builds run the upstream suite under a child subreaper in the builder stage so detached process tests can verify that terminated child processes disappear.

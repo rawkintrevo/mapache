@@ -44,6 +44,7 @@ const descriptor = {
     workspaceId: "workspace-1",
     ownerUid: "owner-1",
     generation: 4,
+    guestResources: {vcpus: 3, memoryMiB: 4096, diskGiB: 40},
     hostId: "host-1",
     guestIp: "192.168.250.12",
   }),
@@ -137,3 +138,15 @@ test("remote credential broker denies forged, stale, and other-owner tokens", as
   await assert.rejects(() => service.resolve(request(foreign)), (error) => error.status === 404);
 });
 
+
+test("guest-issued six-minute credentials support renewal headroom and retain expiry caps", async () => {
+  const {service} = setup();
+  const {signRuntimeToken} = require("../session-runner/lib/remoteCredentials.service");
+  const claims = {bootId: "boot-1", generation: 4, issuedAt: NOW, ownerUid: "owner-1",
+    secret: "browser-secret", sessionId: "session-1", workspaceId: "workspace-1"};
+  const token = signRuntimeToken({...claims, expiresAt: NOW + 360000});
+  assert.equal(Date.parse((await service.resolve(request(token))).expiresAt), NOW + 360000);
+  const short = signRuntimeToken({...claims, expiresAt: NOW + 20000});
+  assert.equal(Date.parse((await service.resolve(request(short))).expiresAt), NOW + 20000);
+  await assert.rejects(service.resolve(request(signRuntimeToken({...claims, expiresAt: NOW + 600000}))));
+});

@@ -1,24 +1,49 @@
 # Versioned remote VM guest image
 
-`manifest.json` is the v1 guest contract for the remote-libvirt provider:
+`manifest.json` describes the `mapache-remote-guest` release contract for the
+remote-libvirt provider. The current stable release tag is `v7`, backed by
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
+The release tag and image version are separate so promoting a future release
+does not require changing the stable guest image name.
 The base image is a dated Ubuntu release artifact with a checked-in SHA-256;
 the builder refuses a changed or unverified base image.
 
-The guest payload is extracted from an immutable `gcp-runner` image. It reuses
-the repository's pinned pi-web-ui build (`pi-web-ui-v1`) and the session runner,
-including the native terminal protocol. The extraction command must receive a
+The guest payload is extracted from an immutable `remote-vm-runner` image. That
+image is built by `session-runner/Dockerfile.remote-vm-runner` and uses the
+upstream pi-web-ui release without the GCP `managed-keel` integration patch.
+It retains the native terminal protocol, pi-web-ui, connected Chrome, and the
+remote credential/runtime files. Installation-skill files are intentionally
+absent. The image builder installs a checksum-pinned Google Chrome package and
+its desktop dependencies. The extraction command must receive a
 content-addressed Docker image (`image@sha256:...`); a mutable tag is rejected.
 
+Build the independent runtime image with the VM-specific Cloud Build
+configuration before preparing the QCOW2 payload:
+
 ```bash
-scripts/remote-vm-guest/prepare-payload.sh \
-  us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner@sha256:IMAGE_DIGEST \
+gcloud builds submit session-runner \
+  --project pi-agents-cloud \
+  --config session-runner/cloudbuild.remote-vm-runner.yaml \
+  --substitutions=_IMAGE=us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner:manual
+```
+
+Record the resulting image digest and use that immutable reference in the
+payload command below. The GCP runner image and its compatibility tag are not
+inputs to this build.
+
+```bash
+scripts/remote-vm-guest/prepare-repaired-vm-payload.sh \
+  us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner@sha256:VM_IMAGE_DIGEST \
   /tmp/mapache-guest-payload
 
 scripts/remote-vm-guest/build-image.py \
   --base-image /var/tmp/ubuntu-24.04-server-cloudimg-amd64.img \
   --payload /tmp/mapache-guest-payload \
-  --output /var/lib/mapache-vm/images/ubuntu-24.04-v1.qcow2
+  --output /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+
+# Promote only after the sidecar checksum and KVM/auth checks pass. The host
+# release catalog maps the stable tag to this immutable file; existing overlays
+# continue to use their original backing image.
 ```
 
 The resulting image contains no owner, host, Firebase, model-provider, or SSH
@@ -43,12 +68,36 @@ seeded by the image.
 
 The 40 GiB value is the virtual capacity, not the initial host allocation.
 QCOW2 metadata and guest filesystem overhead consume space immediately; actual
-host usage grows with writes. The builder records the source hash, payload hash,
-virtual size, and image version in `<output>.manifest.json` for lifecycle and
-upgrade checks. Changing `imageVersion` affects new workspaces only. Existing
-disks are never silently rebased; migration is an explicit later operation.
+host usage grows with writes. The builder records the base hash, upstream
+runtime digest, overlay source commit and file hashes, payload hash, output
+image checksum, virtual size, and image version in `<output>.manifest.json` for
+lifecycle and upgrade checks. Changing `imageVersion` affects new workspaces
+only. Keep existing backing images in place. Install v7 alongside earlier
+versions and use an explicit later migration operation if one is ever approved.
 
 Building requires `qemu-img`, `virt-customize`, a libvirt-capable host, and a
 guest with KVM access. A host without `/dev/kvm` can inspect or prepare an image
 but cannot provide the isolated boot/persistence proof; that proof belongs to
 the rollout issue (#643).
+
+
+## Verify five-minute authorization in the built image
+
+Before installing v7, boot a disposable overlay with a synthetic guest-local
+credential broker and observe a real five-minute renewal:
+
+```bash
+python3 scripts/remote-vm-guest/verify-auth-image.py \
+  --image /path/to/ubuntu-24.04-v7.qcow2 \
+  --evidence /tmp/mapache-auth-image-serial.log
+```
+
+The verifier needs system-libvirt access, `virt-cat` with a working libguestfs
+appliance, a readable base image, the managed network, and 2 GiB of spare RAM.
+It saves the probe output beside the serial log with a `.result.txt` suffix. It checks the installed guest credential token
+lifetime, absence of five-second polling, admission beyond the old 15-second
+limit, and successful renewal after five minutes. It removes its own disposable
+domain and overlay afterward. The base is never booted writable. This is a real
+KVM/runtime timing check with synthetic credentials, not browser or production
+broker QA. No existing VM needs to stop for this check or for installing a new
+base image beside its predecessors.

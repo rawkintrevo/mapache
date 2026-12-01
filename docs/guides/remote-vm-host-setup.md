@@ -44,20 +44,64 @@ key as the managed account. No private SSH key is installed on the host.
 
 ## Install the guest image
 
-Build the pinned `ubuntu-24.04-v1` image using the instructions in
+Build the current `mapache-remote-guest` release using the instructions in
 [`scripts/remote-vm-guest/README.md`](../../scripts/remote-vm-guest/README.md),
-then copy it to the managed image directory. The credential-free base image
-must be readable by both the managed account and libvirt's QEMU user:
+then use the install block below. The managed account and libvirt's QEMU
+user both need read access to the credential-free base image.
+
+Install a new release beside earlier images. The root-owned
+`release-catalog.json` selects the stable release by tag and records the
+immutable filename; retained disks continue to reference their original
+backing image. Do not overwrite, rename, or rebase an image that an existing
+QCOW2 overlay references.
+
+The following is the complete operator-side install/check block. It verifies
+the sidecar checksum before any privileged write, updates the existing
+root-owned helper in place (the forced-command path does not change), installs
+the new base alongside existing versions, and finishes with the read-only readiness check:
 
 ```bash
-sudo install -o root -g root -m 0644 \
-  ubuntu-24.04-v1.qcow2 /var/lib/mapache-vm/images/ubuntu-24.04-v1.qcow2
+set -e
+image="$PWD/ubuntu-24.04-v7.qcow2"
+manifest="$image.manifest.json"
+expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["imageSha256"])' "$manifest")"
+observed="$(sha256sum "$image" | awk '{print $1}')"
+test "$expected" = "$observed"
+stage=$(sudo mktemp /var/lib/mapache-vm/images/.mapache-guest-XXXXXX)
+sudo install -o root -g root -m 0644 "$image" "$stage"
+sudo install -o root -g root -m 0644 "$manifest" "/var/lib/mapache-vm/images/$(basename "$manifest")"
+sudo install -o root -g root -m 0644 release-catalog.json /etc/mapache-vm/release-catalog.json
+sudo mv -n "$stage" /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+sudo rm -f "$stage"
+sudo install -o root -g root -m 0755 helper.py /usr/local/libexec/mapache-vm-helper
+sudo install -o root -g root -m 0644 mapache_guest_config.py /usr/local/libexec/mapache_guest_config.py
+sudo python3 install.py --check-only --json
 ```
 
+This block does not stop or reconfigure an existing guest. A v1 retained disk
+continues to use its v1 backing image; rollback is the same block with the
+previous matching helper and image, after stopping only a newly created v4
+guest if one exists.
+
 The lifecycle helper creates one 40 GiB thin QCOW2 overlay per workspace under
-`/var/lib/mapache-vm/disks/`. It defines 2 vCPUs, 8192 MiB, the private
+`/var/lib/mapache-vm/disks/`. It defaults to 2 vCPUs and 8192 MiB and exposes
+the host CPU through libvirt's `host-passthrough` mode, including supported
+instructions such as `pclmulqdq`. The resize-capable helper applies the
+workspace CPU/RAM settings while the guest is off. On start, it also reconciles
+this CPU mode for an older managed domain. Installing the updated helper and
+stopping then starting a workspace through Mapache updates its domain
+definition without replacing or rebasing its QCOW2 disk. It uses the private
 `mapache-vm` network, and disables libvirt autostart. Do not rename the image,
 copy owner credentials into it, or edit a workspace disk while Mapache owns it.
+
+To verify the installed resize helper on a prepared test host, run
+`python3 scripts/remote-vm-host/verify-resize.py` from the repository as a
+user with system libvirt access. The check needs 3 free vCPUs, 4 GiB of
+available RAM and temporary overlay storage. It creates one disposable domain
+and boots its own overlay twice. The guest reports its CPU count, Linux
+MemTotal, `pclmulqdq` availability and a sentinel from the previous boot, then
+powers off. The script
+removes that test domain and its temporary files.
 
 ## Verify readiness
 
@@ -68,9 +112,12 @@ python3 install.py --check-only --json
 ```
 
 `ready: true` requires KVM, libvirt, the required commands, the managed NAT
-network and the storage path. A missing `/dev/kvm`, inactive libvirt service or
-missing `virsh` is an actionable failure. The host fingerprint and capacity
-fields are safe to copy into the Mapache setup form; no private key is printed.
+network, the storage path, and a verified QCOW2 for the catalog's stable
+release. A missing `/dev/kvm`, inactive libvirt service, missing `virsh`,
+missing release sidecar, or checksum mismatch is an actionable failure. The
+response reports `stableRelease`, `selectedImage`, and
+`selectedImageVerified`; the host fingerprint and capacity fields are safe to
+copy into the Mapache setup form. No private key is printed.
 
 Re-running the install command is supported. The managed public key is added
 only once, retained guest disks and unrelated libvirt resources are preserved,
@@ -109,3 +156,34 @@ not delete the host's libvirt network or guest disks while workspaces still
 reference them; workspace deletion queues verified helper cleanup and keeps an
 offline deletion pending for retry.
 
+
+## Routine host configuration updates
+
+`install.py` is for initial host setup. Use `update.py` for subsequent helper and
+cloud-init configuration updates, from a reviewed release checkout on the host:
+
+```bash
+git pull --ff-only
+sudo python3 scripts/remote-vm-host/update.py --dry-run
+sudo python3 scripts/remote-vm-host/update.py
+```
+
+The updater only manages `/usr/local/libexec/mapache-vm-helper` and
+`/usr/local/libexec/mapache_guest_config.py`. It validates Python syntax, saves
+replaced files in a private backup, and reports readiness using the existing
+installer check. Keep the reported backup ID for an explicit rollback:
+
+```bash
+sudo python3 scripts/remote-vm-host/update.py --rollback BACKUP_ID
+```
+
+Re-running an unchanged update is safe. The updater does not install packages,
+modify SSH/network configuration, replace QCOW2 images, alter guest disks, or
+restart guests. New cloud-init settings apply to newly provisioned guests;
+existing guests are not retroactively changed. A failed readiness check can
+reflect an existing host problem: inspect the report rather than assuming a
+configuration rollback will repair libvirt or networking.
+
+Image upgrades are a separate operator action. If a release changes the helper's
+default image version, stage that image before updating the helper; configuration
+updates never download or activate image files themselves.

@@ -6,7 +6,6 @@
     "releaseApiUrl": "https://api.github.com/repos/xing-shuyin/keel/releases/latest",
     "commitApiUrl": "https://api.github.com/repos/xing-shuyin/keel/commits/{tag}",
     "packageName": "keel-agent",
-    "version": "0.128.0",
     "requiredFiles": [
       "package.json",
       "package-lock.json",
@@ -58,6 +57,6 @@
     ]
   },
   "patches": [
-    "patches/managed-v0128.patch"
+    "patches/managed-keel.patch"
   ]
 }

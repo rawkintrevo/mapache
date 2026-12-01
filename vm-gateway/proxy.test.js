@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const {once} = require("node:events");
 const {WebSocketServer, WebSocket} = require("ws");
-const {createGateway, authorizationInput, sameAuthority, validateTarget} = require("./proxy");
+const {createGateway, authorizationInput, sameAuthority, validateTarget, renewalDelay} = require("./proxy");
 
 async function fixture(t, resolveOverride) {
   let requests = 0;
@@ -46,7 +46,7 @@ async function fixture(t, resolveOverride) {
   const target = {
     transport: "ssh", sshAddress: "home.example.com", sshPort: 22, sshUsername: "mapache",
     hostKeyFingerprint: "SHA256/abcdefghijklmno", privateKey: "x".repeat(128),
-    guestAddress: "192.168.250.12", guestPort: 8787,
+    guestAddress: "192.168.250.12", guestPort: 8080,
     sessionId: "session", generation: 1, bootId: "boot", validUntil: Date.now() + 400,
   };
   const gateway = createGateway({
@@ -91,8 +91,8 @@ test("SSH relay streams HTTP and strips browser authority from the guest request
   assert.equal(response.status, 200);
   assert.deepEqual(JSON.parse(response.body), {
     url: "/agent/?x=1",
-    host: "192.168.250.12:8787",
-    origin: "http://192.168.250.12:8787",
+    host: "192.168.250.12:8080",
+    origin: "http://192.168.250.12:8080",
     cookie: "mapache_access=valid",
   });
   const body = Buffer.alloc(2 * 1024 * 1024, 123);
@@ -107,7 +107,7 @@ test("authorized URL bootstrap sets a browser cookie before assets and WebSocket
   assert.equal(bootstrap.status, 303);
   assert.equal(bootstrap.headers.location, "/agent/?x=1");
   assert.equal(bootstrap.headers["cache-control"], "no-store");
-  assert.equal(bootstrap.headers["referrer-policy"], "no-referrer");
+  assert.equal(bootstrap.headers["referrer-policy"], "strict-origin-when-cross-origin");
   assert.equal(f.count(), 0);
   const cookie = bootstrap.headers["set-cookie"][0];
   assert.equal(cookie, "mapache_access=valid; Path=/agent; HttpOnly; Secure; SameSite=None");
@@ -159,12 +159,35 @@ test("namespaced bootstrap, HTML, redirects, assets and WebSocket preserve the w
 
 test("malformed namespaces never open a transport or establish cookies", async (t) => {
   const f = await fixture(t);
-  for (const path of ["/workspaces//agent/", "/workspaces/a/runner/health", "/workspaces/a%2Fb/agent/"]) {
+  for (const path of ["/workspaces//agent/", "/workspaces/a/runner/health/other", "/workspaces/a%2Fb/agent/"]) {
     const result = await request(f, `${path}?mapache_access=valid`);
     assert.equal(result.status, 404);
     assert.equal(result.headers["set-cookie"], undefined);
   }
   assert.equal(f.count(), 0);
+});
+
+test("signed health GET from Hosting reaches the guest directly with readable CORS headers", async (t) => {
+  const origin = "https://mapache.tools";
+  const path = "/workspaces/a/runner/health?mapache_access=valid";
+  const f = await fixture(t, (input, target) => {
+    assert.equal(input.path, "/workspaces/a/runner/health");
+    assert.equal(input.origin, "");
+    return target;
+  });
+  const response = await request(f, path, {headers: {origin, cookie: ""}});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers["access-control-allow-origin"], origin);
+  assert.equal(response.headers["access-control-allow-credentials"], "true");
+  assert.equal(JSON.parse(response.body).url, "/runner/health");
+  assert.equal(JSON.parse(response.body).cookie, "mapache_access=valid");
+  for (const options of [{method: "POST"}, {headers: {origin: "https://foreign.example"}}]) {
+    assert.equal((await request(f, path, options)).status, 404);
+  }
+  const hosting = "https://pi-agents-cloud.web.app";
+  const alias = await request(f, path, {headers: {origin: hosting, cookie: ""}});
+  assert.equal(alias.headers["access-control-allow-origin"], hosting);
+  assert.equal(f.count(), 2);
 });
 
 test("a private WebSocket rejection promptly denies the public handshake", async (t) => {
@@ -227,7 +250,7 @@ test("a changed boot closes an existing WebSocket without changing disk generati
 test("target validation rejects arbitrary forwarding and auth parsing removes the token", () => {
   const valid = {transport: "ssh", sshAddress: "home.example.com", sshPort: 22, sshUsername: "mapache",
     hostKeyFingerprint: "SHA256/abcdefghijklmno", privateKey: "x".repeat(128), guestAddress: "192.168.250.12",
-    guestPort: 8787, sessionId: "session", bootId: "boot", generation: 1, validUntil: Date.now() + 10000};
+    guestPort: 8080, sessionId: "session", bootId: "boot", generation: 1, validUntil: Date.now() + 10000};
   validateTarget(valid);
   for (const override of [{guestAddress: "169.254.169.254"}, {sshAddress: "127.0.0.1"}, {guestPort: 22}, {validUntil: Date.now() + 999999}]) {
     assert.throws(() => validateTarget({...valid, ...override}));
@@ -237,4 +260,22 @@ test("target validation rejects arbitrary forwarding and auth parsing removes th
   assert.equal(input.forwardPath, "/agent/?x=1");
   assert.equal(sameAuthority(valid, {...valid, privateKey: "different"}), true);
   assert.equal(sameAuthority(valid, {...valid, hostKeyFingerprint: "SHA256/changed-key"}), false);
+});
+
+test("remote renewal waits five minutes with headroom; short and legacy leases renew before expiry", () => {
+  assert.equal(renewalDelay({transport: "ssh"}, 330000), 300000);
+  assert.equal(renewalDelay({transport: "ssh"}, 10000), 5000);
+  assert.equal(renewalDelay({transport: "ssh"}, 400), 200);
+  assert.equal(renewalDelay({transport: "direct"}, 10000), 5000);
+  assert.equal(renewalDelay({transport: "ssh"}, 1), 1);
+});
+
+test("long remote authority is accepted while legacy authority stays bounded", () => {
+  const base = {sessionId: "s1", generation: 1, bootId: "b1", validUntil: Date.now() + 329000};
+  const remote = {...base, transport: "ssh", sshAddress: "home.example.com", sshPort: 22,
+    sshUsername: "mapache", hostKeyFingerprint: "SHA256/abcdefghijklmno", privateKey: "x".repeat(128),
+    guestAddress: "192.168.250.12", guestPort: 8080};
+  assert.doesNotThrow(() => validateTarget(remote));
+  assert.throws(() => validateTarget({...remote, validUntil: Date.now() + 331000}));
+  assert.throws(() => validateTarget({...base, transport: "direct", address: "10.90.0.3", port: 8080}));
 });
