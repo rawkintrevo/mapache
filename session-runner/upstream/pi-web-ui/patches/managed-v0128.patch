@@ -292,7 +292,7 @@ index 524e167..8421a17 100644
 +	"activeTools",
  ] as const;
 diff --git a/packages/keel/src/app/client-assembly.ts b/packages/keel/src/app/client-assembly.ts
-index a039dc1..6dd169c 100644
+index a039dc1..7c6f4ff 100644
 --- a/packages/keel/src/app/client-assembly.ts
 +++ b/packages/keel/src/app/client-assembly.ts
 @@ -3,7 +3,7 @@ import type { ModelAdminPort } from "../contracts/model-admin.js";
@@ -337,7 +337,7 @@ index a039dc1..6dd169c 100644
  		agentDir: options.agentDir ?? cwd,
  		cwd,
  		clientId,
-@@ -215,7 +220,72 @@ export function assembleClient(ctx: ClientAssemblyContext): {
+@@ -215,7 +220,74 @@ export function assembleClient(ctx: ClientAssemblyContext): {
  		onRunEvent: (ev) => ctx.onRunEvent?.(ev),
  	});
  
@@ -356,19 +356,20 @@ index a039dc1..6dd169c 100644
 +		));
 +	};
  	runtime = new ClientRuntime({
-+		cancelManagedQuestions: (id) => askWaiter.cancelConversation(id, "managed_run_canceled"),
-+		unquiesceWriters: () => {
-+			if (goalPort && !goalPort.unquiesce) throw new Error("goal_unquiesce_unsupported");
-+			goalPort?.unquiesce?.();
-+		},
-+		restoreGoalDisplay: (id) => {
-+			if (ctx.runtimes.get(runtime.clientId) !== runtime || !sessions.has(id)) return false;
-+			const port = getGoalPort();
-+			if (!port?.restoreGoal) return false;
-+			port.restoreGoal(id);
-+			return true;
-+		},
-+		drainWriters: async (timeoutMs) => {
++		managed: {
++			cancelManagedQuestions: (id) => askWaiter.cancelConversation(id, "managed_run_canceled"),
++			unquiesceWriters: () => {
++				if (goalPort && !goalPort.unquiesce) throw new Error("goal_unquiesce_unsupported");
++				goalPort?.unquiesce?.();
++			},
++			restoreGoalDisplay: (id) => {
++				if (ctx.runtimes.get(runtime.clientId) !== runtime || !sessions.has(id)) return false;
++				const port = getGoalPort();
++				if (!port?.restoreGoal) return false;
++				port.restoreGoal(id);
++				return true;
++			},
++			drainWriters: async (timeoutMs) => {
 +			const conversations = runtime.registry.list();
 +			const stopped = await drainManagedWriters({
 +				timeoutMs,
@@ -406,11 +407,12 @@ index a039dc1..6dd169c 100644
 +			});
 +			runtime.publisher.flush({ forceFull: true });
 +			return stopped;
++			},
 +		},
  		clientId,
  		cwd,
  		workspaceRoots: stateStore.getWorkspaceRoots(clientId, cwd),
-@@ -244,21 +314,7 @@ export function assembleClient(ctx: ClientAssemblyContext): {
+@@ -244,21 +316,7 @@ export function assembleClient(ctx: ClientAssemblyContext): {
  				void runManualCompaction(conversationId);
  			},
  		},
@@ -433,7 +435,7 @@ index a039dc1..6dd169c 100644
  		resolveToolApproval: (id, decision, editedParams, reason) =>
  			approvalWaiter.resolve(id, decision, editedParams, reason),
  		resolveQuestion: (id, answers, cancelled, cancelReason) => askWaiter.answer(id, answers, cancelled, cancelReason),
-@@ -308,7 +364,16 @@ export function assembleClient(ctx: ClientAssemblyContext): {
+@@ -308,7 +366,16 @@ export function assembleClient(ctx: ClientAssemblyContext): {
  				if (heldNotice) ctx.deliverTo(runtime.clientId, heldNotice);
  			});
  		},
@@ -452,38 +454,62 @@ index a039dc1..6dd169c 100644
  			const sess = sessions.get(conversationId)?.session;
  			if (sess) faces.settingsFrame?.applyCompactionOverrides?.(sess);
 diff --git a/packages/keel/src/app/client-runtime.ts b/packages/keel/src/app/client-runtime.ts
-index 58615f7..2155962 100644
+index 58615f7..cc4d97d 100644
 --- a/packages/keel/src/app/client-runtime.ts
 +++ b/packages/keel/src/app/client-runtime.ts
-@@ -56,6 +56,10 @@ export interface ClientFrames {
+@@ -54,8 +54,8 @@ export interface ClientFrames {
+ 	/** 全局默认模型帧（`default_model`）：换默认模型后必须显式推一次。 */
+ 	pushDefaultModel(): void;
  }
- 
+-
  export interface ClientRuntimeOptions extends GoalHostPorts {
-+	restoreGoalDisplay?(conversationId: string): boolean;
-+	unquiesceWriters?(): void;
-+	cancelManagedQuestions?(conversationId: string): void;
-+	drainWriters?(timeoutMs: number): Promise<boolean>;
++	managed?: { restoreGoalDisplay?(conversationId: string): boolean; unquiesceWriters?(): void; cancelManagedQuestions?(conversationId: string): void; drainWriters?(timeoutMs: number): Promise<boolean> };
  	clientId: ClientId;
  	cwd: string;
  	workspaceRoots?: readonly string[];
-@@ -183,6 +187,16 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
+@@ -175,7 +175,6 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
+ 	findRuntime?: (clientId: string) => ClientRuntime | undefined;
+ 	checkParallelWork?: (conv: Conversation | undefined) => void;
+ }
+-
+ /**
+  * 一个客户端（浏览器标签）的全部运行态：对话注册表 + 出帧 + 分发表。
+  *
+@@ -183,6 +182,9 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
   * 这里是「状态与生命周期」，两者分开才守得住「门面里不写业务」。跨域能力只在这里装配，域之间互不认识。
   */
  export class ClientRuntime {
-+	unquiesce(): void {
-+		this.options.unquiesceWriters?.();
-+	}
-+	restoreGoalDisplay(): boolean {
-+		const id = this.activeConversationId();
-+		return id ? (this.options.restoreGoalDisplay?.(id) ?? false) : false;
-+	}
-+	quiesce(timeoutMs: number): Promise<boolean> {
-+		return this.options.drainWriters?.(timeoutMs) ?? Promise.resolve(false);
-+	}
++	unquiesce(): void { this.options.managed?.unquiesceWriters?.(); }
++	restoreGoalDisplay(): boolean { const id = this.activeConversationId(); return id ? (this.options.managed?.restoreGoalDisplay?.(id) ?? false) : false; }
++	quiesce(timeoutMs: number): Promise<boolean> { return this.options.managed?.drainWriters?.(timeoutMs) ?? Promise.resolve(false); }
  	readonly registry = new ConversationRegistry<Conversation>();
  	readonly publisher: SnapshotPublisher;
  	readonly turns: TurnRunner;
-@@ -314,6 +328,7 @@ export class ClientRuntime {
+@@ -215,7 +217,6 @@ export class ClientRuntime {
+ 		const questions = this.options.getQueuedQuestions();
+ 		this.options.transport.send({ type: "question_queue", questions });
+ 	};
+-
+ 	constructor(readonly options: ClientRuntimeOptions) {
+ 		this.workspaceCwd = options.cwd;
+ 		this.workspaceRoots = options.workspaceRoots ?? [];
+@@ -238,7 +239,6 @@ export class ClientRuntime {
+ 		});
+ 		this.turns = this.turnLifecycle.runner;
+ 	}
+-
+ 	get clientId(): ClientId {
+ 		return this.options.clientId;
+ 	}
+@@ -292,7 +292,6 @@ export class ClientRuntime {
+ 	setWorktreeInfo(info: WorktreeInfo): void {
+ 		this.worktreeInfo = info;
+ 	}
+-
+ 	/** 会话实体重绑面（换目录 / 切会话 / 沙盒迁移共用一份原语）：装配细节在 session-surface。 */
+ 	surface(): SessionSurface {
+ 		return (this.sessionSurface ??= createSessionSurface({
+@@ -314,6 +313,7 @@ export class ClientRuntime {
  			frames: this.rebindFrames(),
  			onActivated: (id) => {
  				this.publisher.switchConversation(id);
@@ -556,110 +582,110 @@ index 6d2ec57..a63b016 100644
  	dispatch.pushSettings();
  	// 8 后台面板：`bg_servers` 由宿主出帧。
 diff --git a/packages/keel/src/app/core-engine.ts b/packages/keel/src/app/core-engine.ts
-index 55a6ddd..f0c77ae 100644
+index 55a6ddd..b3db9d4 100644
 --- a/packages/keel/src/app/core-engine.ts
 +++ b/packages/keel/src/app/core-engine.ts
-@@ -69,6 +69,9 @@ import {
+@@ -69,7 +69,8 @@ import {
  } from "./engine-takeover.js";
  import { isOrphanAdoptionExcludedClientId } from "../client-id-utils.js";
  import { assembleClient } from "./client-assembly.js";
-+import { ManagedRunAccounting } from "./managed-run-accounting.js";
-+import { drainManagedWriters } from "./managed-drain.js";
-+import { openManagedRun, trackManagedSetup, type ManagedRunInput } from "./managed-run-bridge.js";
- 
+-
++import { ManagedEngineLifecycle } from "./managed-engine-lifecycle.js";
++import type { ManagedRunInput } from "./managed-run-bridge.js";
  export { CoreEngineNotReadyError };
  import type { CoreEngineOptions } from "./core-engine-options.js";
-@@ -82,6 +85,9 @@ export type FrameSender = (msg: ServerMessage) => void;
+ export type * from "./core-engine-options.js";
+@@ -82,6 +83,8 @@ export type FrameSender = (msg: ServerMessage) => void;
   * 这里禁止出现业务分支——门面里每多一个 `if`，编排就又回到了上帝对象。
   */
  export class CoreEngine implements EngineService {
-+	private readonly accounting = new ManagedRunAccounting();
-+	completedTurns(): number { return this.accounting.completedTurns(); }
-+	activeTools(): number { return this.accounting.activeTools(); }
++	completedTurns(): number { return this.managed.completedTurns(); }
++	activeTools(): number { return this.managed.activeTools(); }
  	onQuit?: () => boolean;
  	onToolEvent?: ((ev: PluginToolEvent) => void) | undefined;
  	onRunEvent?: ((ev: PluginRunEvent) => void) | undefined;
-@@ -112,6 +118,10 @@ export class CoreEngine implements EngineService {
+@@ -102,6 +105,12 @@ export class CoreEngine implements EngineService {
+ 	pluginBgTasksProvider?: EngineService["pluginBgTasksProvider"];
+ 	pluginStopBgTask?: EngineService["pluginStopBgTask"];
+ 	private readonly runtimes = new Map<string, ClientRuntime>();
++	private readonly managed = new ManagedEngineLifecycle({
++		runtimes: this.runtimes,
++		activeConversations: () => activeConversationsOf(this.runtimes),
++		pendingMessages: () => pendingMessagesOf(this.runtimes),
++		recordInterruptedRuns: () => this.recordInterruptedRuns(),
++	});
+ 	private readonly offlineSince = new Map<string, number>();
+ 	private readonly offlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
+ 	private readonly takeoverFlights = new Map<string, Promise<void>>();
+@@ -111,7 +120,6 @@ export class CoreEngine implements EngineService {
+ 	/** 语言是「每客户端」的（`client-state` 里按 clientId 存 locale），不是进程级。 */
  	private readonly langs = new Map<string, ServerLang>();
  	private socketCount = 0;
- 	private quiescedSince: number | undefined;
-+	private drainFlight: Promise<{ ok: boolean; error?: string }> | undefined;
-+	private drainFailed = false;
-+	private readonly pendingAttaches = new Set<Promise<unknown>>();
-+	private admissionGeneration = 0;
+-	private quiescedSince: number | undefined;
  
  	private readonly stateStore: SettingsStorePort;
  	private readonly projectSource: ReturnType<typeof createProjectSource>;
-@@ -156,7 +166,11 @@ export class CoreEngine implements EngineService {
+@@ -156,7 +164,11 @@ export class CoreEngine implements EngineService {
  		return this.modelAdmin;
  	}
  
 -	async attach(clientId: string, send: FrameSender): Promise<DispatchSession> {
 +	attach(clientId: string, send: FrameSender): Promise<DispatchSession> {
 +		const flight = this.attachInternal(clientId, send);
-+		return trackManagedSetup(this.pendingAttaches, flight);
++		return this.managed.trackSetup(flight);
 +	}
 +	private async attachInternal(clientId: string, send: FrameSender): Promise<DispatchSession> {
  		if (!(this.options.attach ?? resolvePiEngineAttach())) throw new CoreEngineNotReadyError("attach");
  		this.clearOffline(clientId);
  		const existing = this.runtimes.get(clientId);
-@@ -217,6 +231,7 @@ export class CoreEngine implements EngineService {
+@@ -217,6 +229,7 @@ export class CoreEngine implements EngineService {
  			clientId,
  		);
  		const { runtime, faces, sessions, deliver } = assembleClient({
-+			accounting: this.accounting,
++			accounting: this.managed.accounting,
  			clientId,
  			cwd: this.cwd,
  			options: this.options,
-@@ -333,6 +348,14 @@ export class CoreEngine implements EngineService {
+@@ -333,7 +346,8 @@ export class CoreEngine implements EngineService {
  	get(clientId: string): DispatchSession | undefined {
  		return this.runtimes.get(clientId)?.handlers();
  	}
-+	openManagedRun(clientId: string, input: ManagedRunInput) {
-+		const generation = this.admissionGeneration;
-+		const flight = openManagedRun(this.runtimes.get(clientId), input, () => !this.isQuiesced() && generation === this.admissionGeneration);
-+		return trackManagedSetup(this.pendingAttaches, flight);
-+	}
-+	managedAdmission(): () => boolean {
-+		const generation = this.admissionGeneration; return () => !this.isQuiesced() && generation === this.admissionGeneration;
-+	}
- 
+-
++	openManagedRun(clientId: string, input: ManagedRunInput) { return this.managed.openManagedRun(clientId, input); }
++	managedAdmission(): () => boolean { return this.managed.managedAdmission(); }
  	async disposeAll(): Promise<void> {
  		// 先记账再拆：老实现同口径（`disposeAll()` 里第一件事就是 `recordInterruptedRuns()`），
-@@ -367,10 +390,30 @@ export class CoreEngine implements EngineService {
- 	isQuiesced(): boolean {
- 		return this.quiescedSince !== undefined;
+ 		// 否则正在跑的对话在拆的时候还「跑着」，记录却已经写不进了。
+@@ -350,7 +364,7 @@ export class CoreEngine implements EngineService {
+ 		this.connectFrames.clear();
+ 		this.projectSource.close();
+ 		this.socketCount = 0;
+-		this.quiescedSince = undefined;
++		this.managed.reset();
  	}
+ 
+ 	/** 中断记账：把「此刻还在跑」的对话写进 `client-state.json` 的 `interrupted`（口径见 `interrupted-runs.ts`）。 */
+@@ -364,37 +378,24 @@ export class CoreEngine implements EngineService {
+ 	noteSocketClose(): void {
+ 		this.socketCount = Math.max(0, this.socketCount - 1);
+ 	}
+-	isQuiesced(): boolean {
+-		return this.quiescedSince !== undefined;
+-	}
 -	quiesce(): void {
-+	quiesce(timeoutMs = 5000): Promise<{ ok: boolean; error?: string }> {
-+		this.admissionGeneration += 1;
- 		this.quiescedSince ??= Date.now();
-+		if (this.drainFlight) return this.drainFlight;
-+		this.drainFlight = drainManagedWriters({
-+			timeoutMs,
-+			stop: [async () => {
-+				await Promise.allSettled([...this.pendingAttaches]);
-+				this.recordInterruptedRuns();
-+				const results = await Promise.all([...this.runtimes.values()].map((runtime) => runtime.quiesce(timeoutMs)));
-+				if (results.some((ok) => !ok)) throw new Error("runtime_drain_failed");
-+			}],
-+			isIdle: () => this.pendingAttaches.size === 0 && this.activeConversations() === 0 && this.activeTools() === 0 && this.pendingMessages() === 0,
-+		}).then((ok) => {
-+			this.drainFailed ||= !ok;
-+			return ok ? { ok: true } : { ok: false, error: "quiesce_timeout" };
-+		})
-+			.finally(() => { this.drainFlight = undefined; });
-+		return this.drainFlight;
- 	}
- 	unquiesce(): void {
-+		if (this.drainFlight) throw new Error("quiesce_in_progress");
-+		if (this.drainFailed) throw new Error("quiesce_failed_restart_required");
-+		for (const runtime of this.runtimes.values()) runtime.unquiesce();
- 		this.quiescedSince = undefined;
- 	}
- 	quiesceInfo(): { quiesced: boolean; quiescedSince?: number } {
-@@ -379,14 +422,14 @@ export class CoreEngine implements EngineService {
- 	}
+-		this.quiescedSince ??= Date.now();
+-	}
+-	unquiesce(): void {
+-		this.quiescedSince = undefined;
+-	}
+-	quiesceInfo(): { quiesced: boolean; quiescedSince?: number } {
+-		const at = this.quiescedSince;
+-		return at === undefined ? { quiesced: false } : { quiesced: true, quiescedSince: at };
+-	}
++	isQuiesced(): boolean { return this.managed.isQuiesced(); }
++	quiesce(timeoutMs = 5000): Promise<{ ok: boolean; error?: string }> { return this.managed.quiesce(timeoutMs); }
++	unquiesce(): void { this.managed.unquiesce(); }
++	quiesceInfo(): { quiesced: boolean; quiescedSince?: number } { return this.managed.quiesceInfo(); }
  
  	serviceStatus(): ReturnType<EngineService["serviceStatus"]> {
 -		return serviceStatusOf({
@@ -674,12 +700,30 @@ index 55a6ddd..f0c77ae 100644
 +		}), activeTools: this.activeTools(), completedTurns: this.completedTurns() };
  	}
  
- 	activeConversations(): number {
+-	activeConversations(): number {
+-		return activeConversationsOf(this.runtimes);
+-	}
+-	pendingMessages(): number {
+-		return pendingMessagesOf(this.runtimes);
+-	}
++	activeConversations(): number { return activeConversationsOf(this.runtimes); }
++	pendingMessages(): number { return pendingMessagesOf(this.runtimes); }
+ 
+ 	/** 插件刷新要的窄面（运行态 / 账 / 钩子）：`plugin-refresh.ts` 只认这几个字段。 */
+ 	private get pluginHost(): PluginRefreshHost {
 diff --git a/packages/keel/src/app/dispatch-handlers.ts b/packages/keel/src/app/dispatch-handlers.ts
-index d2c2592..7061b49 100644
+index d2c2592..9816865 100644
 --- a/packages/keel/src/app/dispatch-handlers.ts
 +++ b/packages/keel/src/app/dispatch-handlers.ts
-@@ -96,6 +96,7 @@ export interface DispatchRuntime {
+@@ -46,7 +46,6 @@ import type { SessionSurface } from "./session-surface.js";
+ import type { ClientFrames, ClientRuntimeOptions } from "./client-runtime.js";
+ import { createPromptEntry } from "./prompt-entry.js";
+ import { dispatchToDelegate } from "./delegate-dispatch.js";
+-
+ /**
+  * 分发表的装配面：`ClientRuntime` 用它认得的现成东西（选项、注册表、出帧闸、帧出口、工作区）
+  * 喂给各域。**这里只列装配真正用到的成员**，不搬整张运行时——域仍然互不认识。
+@@ -96,19 +95,18 @@ export interface DispatchRuntime {
  	noteConversation(conversationId: string, text: string): Promise<void>;
  	/** 推一帧 `conversations`（固化对话后由新转录重算这一帧）。 */
  	pushConversations(): void;
@@ -687,7 +731,28 @@ index d2c2592..7061b49 100644
  	/** 分发表：私聊入口调用时才取（装配期取会与 `handlers()` 成环）。 */
  	handlers(): DispatchSession;
  	/** 设置帧（还没 attach 就不发）。 */
-@@ -254,7 +255,10 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
+ 	pushSettings(): void;
+ }
+-
+ /** 分发表 + 面外成员：`dispose()` 只在连接断开时调（挂起表的挂起 Promise 必须收口）。 */
+ export interface DispatchAssembly {
+ 	handlers: DispatchHandlers;
+ 	/** 断开 / 运行时卸掉：把这一份分发表持有的挂起全部结算（UI 桥的 dialog / overlay / 页面 / 手机调用）。 */
+ 	dispose(): void;
+ }
+-
+ /**
+  * 一个客户端连接的分发表装配：`handlers()` 里那一大坨对象字面量与各域 handler 组的装配参数都在这里。
+  * 搬出 `client-runtime.ts` 只为守住「运行时 = 状态 + 出帧 + 生命周期」：各组 handler 的端口拼装是另一件事
+@@ -121,7 +119,6 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
+ 	/** 腾位口晚绑定：`promptEntry` / 对话级派发在本函数后半段才成型，构造期不能自引（见 `vacateActive`）。 */
+ 	let switchTo: ((id: string) => Promise<void>) | undefined;
+ 	let newBlankChat: (() => Promise<unknown>) | undefined;
+-
+ 	/** 供应商/模型管理面的 24 个 handler：全部转发给宿主端口，未注入即逐个同步抛 `CoreEngineNotReadyError`。 */
+ 	const providerHandlers = createProviderHandlers({
+ 		modelAdmin: runtime.options.modelAdmin,
+@@ -254,7 +251,10 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
  		refreshSessionsFor: (cwd) => runtime.optionalFrames()?.refreshSessionsFor?.(cwd),
  		cwd: () => runtime.cwd,
  		...(runtime.options.viewOf ? { viewOf: runtime.options.viewOf } : {}),
@@ -699,7 +764,7 @@ index d2c2592..7061b49 100644
  		// 跨项目切对话（老 `applyCwdSideEffects`）：只跟工作区，不重绑会话。
  		followActiveProject: () => surface.followActiveProject(),
  		requestSnapshot: () => runtime.publisher.request(),
-@@ -500,7 +504,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
+@@ -500,7 +500,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
  			// 那一轮拖住（SDK 侧一条条来）。等它会把队列后面的 switch_conversation / set_cwd 一起卡死。
  			// 会话仍先开（第一轮不必再等），失败只记一笔：真错误在喂轮时会带着回来。
  			if (runtime.options.sessions) {
@@ -769,6 +834,80 @@ index 0000000..9e1d417
 +	try { return await Promise.race([drain().catch(() => false), timeout]); }
 +	finally { expired = true; clearTimeout(timer); }
 +}
+diff --git a/packages/keel/src/app/managed-engine-lifecycle.ts b/packages/keel/src/app/managed-engine-lifecycle.ts
+new file mode 100644
+index 0000000..27cc55e
+--- /dev/null
++++ b/packages/keel/src/app/managed-engine-lifecycle.ts
+@@ -0,0 +1,68 @@
++import type { ClientRuntime } from "./client-runtime.js";
++import { drainManagedWriters } from "./managed-drain.js";
++import { ManagedRunAccounting } from "./managed-run-accounting.js";
++import { openManagedRun, trackManagedSetup, type ManagedRunInput } from "./managed-run-bridge.js";
++
++export interface ManagedEngineHost {
++	readonly runtimes: ReadonlyMap<string, ClientRuntime>;
++	activeConversations(): number;
++	pendingMessages(): number;
++	recordInterruptedRuns(): void;
++}
++
++export class ManagedEngineLifecycle {
++	readonly accounting = new ManagedRunAccounting();
++	private quiescedSince: number | undefined;
++	private drainFlight: Promise<{ ok: boolean; error?: string }> | undefined;
++	private drainFailed = false;
++	private admissionGeneration = 0;
++
++	constructor(private readonly host: ManagedEngineHost) {}
++
++	completedTurns(): number { return this.accounting.completedTurns(); }
++	activeTools(): number { return this.accounting.activeTools(); }
++	trackSetup<T>(flight: Promise<T>): Promise<T> { return trackManagedSetup(this.pendingAttaches, flight); }
++	private readonly pendingAttaches = new Set<Promise<unknown>>();
++
++	openManagedRun(clientId: string, input: ManagedRunInput) {
++		const generation = this.admissionGeneration;
++		const flight = openManagedRun(this.host.runtimes.get(clientId), input, () => !this.isQuiesced() && generation === this.admissionGeneration);
++		return this.trackSetup(flight);
++	}
++	managedAdmission(): () => boolean {
++		const generation = this.admissionGeneration;
++		return () => !this.isQuiesced() && generation === this.admissionGeneration;
++	}
++	reset(): void { this.quiescedSince = undefined; }
++	isQuiesced(): boolean { return this.quiescedSince !== undefined; }
++	quiesce(timeoutMs = 5000): Promise<{ ok: boolean; error?: string }> {
++		this.admissionGeneration += 1;
++		this.quiescedSince ??= Date.now();
++		if (this.drainFlight) return this.drainFlight;
++		this.drainFlight = drainManagedWriters({
++			timeoutMs,
++			stop: [async () => {
++				await Promise.allSettled([...this.pendingAttaches]);
++				this.host.recordInterruptedRuns();
++				const results = await Promise.all([...this.host.runtimes.values()].map((runtime) => runtime.quiesce(timeoutMs)));
++				if (results.some((ok) => !ok)) throw new Error("runtime_drain_failed");
++			}],
++			isIdle: () => this.pendingAttaches.size === 0 && this.host.activeConversations() === 0 && this.accounting.activeTools() === 0 && this.host.pendingMessages() === 0,
++		}).then((ok) => {
++			this.drainFailed ||= !ok;
++			return ok ? { ok: true } : { ok: false, error: "quiesce_timeout" };
++		})
++			.finally(() => { this.drainFlight = undefined; });
++		return this.drainFlight;
++	}
++	unquiesce(): void {
++		if (this.drainFlight) throw new Error("quiesce_in_progress");
++		if (this.drainFailed) throw new Error("quiesce_failed_restart_required");
++		for (const runtime of this.host.runtimes.values()) runtime.unquiesce();
++		this.quiescedSince = undefined;
++	}
++	quiesceInfo(): { quiesced: boolean; quiescedSince?: number } {
++		const at = this.quiescedSince;
++		return at === undefined ? { quiesced: false } : { quiesced: true, quiescedSince: at };
++	}
++}
 diff --git a/packages/keel/src/app/managed-run-accounting.ts b/packages/keel/src/app/managed-run-accounting.ts
 new file mode 100644
 index 0000000..2238f40
@@ -820,7 +959,7 @@ index 0000000..2238f40
 +}
 diff --git a/packages/keel/src/app/managed-run-bridge.ts b/packages/keel/src/app/managed-run-bridge.ts
 new file mode 100644
-index 0000000..86caee1
+index 0000000..6a5a8d8
 --- /dev/null
 +++ b/packages/keel/src/app/managed-run-bridge.ts
 @@ -0,0 +1,121 @@
@@ -925,7 +1064,7 @@ index 0000000..86caee1
 +			async cancel() {
 +				canceled = true;
 +				conversation.queues.clear();
-+				runtime.options.cancelManagedQuestions?.(conversation.id);
++				runtime.options.managed?.cancelManagedQuestions?.(conversation.id);
 +				opened.session.clearQueue?.();
 +				if (!opened.session.abort && (conversation.phase === "running" || opened.session.isStreaming)) {
 +					throw new Error("managed_run_abort_unavailable");
@@ -1217,10 +1356,26 @@ index 5fa4af0..8e10ee7 100644
  	projectNames?: Record<string, string>;
  	workspaceRoots?: Record<string, string[]>;
 diff --git a/packages/keel/src/protocol.ts b/packages/keel/src/protocol.ts
-index 4021936..4d1c3a4 100644
+index 4021936..6a5005b 100644
 --- a/packages/keel/src/protocol.ts
 +++ b/packages/keel/src/protocol.ts
-@@ -1477,6 +1477,7 @@ export type ClientMessage =
+@@ -143,7 +143,6 @@ export interface DeviceTaskLeaseResult {
+ }
+ 
+ export type DeviceExecutionMode = "chat" | "code";
+-
+ export interface DeviceArtifactProducer {
+ 	deviceId: string;
+ 	botId: string;
+@@ -152,7 +151,6 @@ export interface DeviceArtifactProducer {
+ 	contractDigest?: string;
+ 	manifestDigest?: string;
+ }
+-
+ export interface DeviceArtifactBaseline {
+ 	repositoryId: string;
+ 	commit: string;
+@@ -1477,6 +1475,7 @@ export type ClientMessage =
  			materialBlobs?: MaterialBlob[];
  	  }
  	| { type: "clear_goal" }
@@ -1228,14 +1383,11 @@ index 4021936..4d1c3a4 100644
  	| {
  			type: "start_goal_wizard";
  			text: string;
-@@ -2312,6 +2313,10 @@ export interface GoalStatus {
+@@ -2312,6 +2311,7 @@ export interface GoalStatus {
  	maxRounds: number;
  	locked: boolean;
  	reviewing: boolean;
-+	/** True when this goal was restored after a process restart and is waiting
-+	 * for an explicit resume action. */
 +	paused?: boolean;
-+	/** 1-based round counter for the current goal (review rounds). */
  	round: number;
  	status: string;
  	statusEn?: string;
@@ -4211,6 +4363,18 @@ index aff362c..474102c 100644
  	beforeEach(() => {
  		openTurnSession.mockReset();
  	});
+diff --git a/tests/unit/core-domain-engine-extras.test.ts b/tests/unit/core-domain-engine-extras.test.ts
+index 43e972e..165bf05 100644
+--- a/tests/unit/core-domain-engine-extras.test.ts
++++ b/tests/unit/core-domain-engine-extras.test.ts
+@@ -193,6 +193,6 @@ describe("domains/engine-extras · 7 个引擎专属成员的转发", () => {
+ 			(member) => !optionalSet.has(member) && handlers[member] === undefined,
+ 		);
+ 		expect(missingRequired).toEqual([]);
+-		expect(DISPATCH_SURFACE.length).toBe(190);
++		expect(DISPATCH_SURFACE.length).toBe(193);
+ 	});
+ });
 diff --git a/tests/unit/core-domain-terminals.test.ts b/tests/unit/core-domain-terminals.test.ts
 index d52ddac..73e4a3f 100644
 --- a/tests/unit/core-domain-terminals.test.ts
@@ -4568,6 +4732,27 @@ index 72e0809..6939eb0 100644
  		engine.unquiesce();
  	});
  
+diff --git a/tests/unit/core-engine-mode.test.ts b/tests/unit/core-engine-mode.test.ts
+index 949604d..c9572ee 100644
+--- a/tests/unit/core-engine-mode.test.ts
++++ b/tests/unit/core-engine-mode.test.ts
+@@ -11,7 +11,7 @@ describe("core/app · CoreEngine 生命周期", () => {
+ 	it("quiesce / unquiesce 与 serviceStatus 自洽", async () => {
+ 		const engine = new CoreEngine("/work", options());
+ 		expect(engine.isQuiesced()).toBe(false);
+-		engine.quiesce();
++		const drain = engine.quiesce();
+ 		expect(engine.isQuiesced()).toBe(true);
+ 		expect(engine.quiesceInfo().quiesced).toBe(true);
+ 		const status = engine.serviceStatus();
+@@ -19,6 +19,7 @@ describe("core/app · CoreEngine 生命周期", () => {
+ 		expect(status.cwd).toBe("/work");
+ 		expect(status.activeConversations).toBe(0);
+ 		expect(status.pendingMessages).toBe(0);
++		await expect(drain).resolves.toEqual({ ok: true });
+ 		engine.unquiesce();
+ 		expect(engine.isQuiesced()).toBe(false);
+ 		await engine.disposeAll();
 diff --git a/tests/unit/embedded-agent-bridge.test.ts b/tests/unit/embedded-agent-bridge.test.ts
 new file mode 100644
 index 0000000..0ce60ba
@@ -6078,18 +6263,18 @@ index 2e38b93..226c54a 100644
  		<link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials" />
  		<meta name="theme-color" content="#0f172a" />
 diff --git a/web/src/App.tsx b/web/src/App.tsx
-index 9bef874..376f752 100644
+index 9bef874..962362c 100644
 --- a/web/src/App.tsx
 +++ b/web/src/App.tsx
-@@ -32,6 +32,7 @@ import { useWallpaperEffect } from "./wallpaper";
+@@ -32,13 +32,14 @@ import { useWallpaperEffect } from "./wallpaper";
  import { showBanner, dismissBanner, dismissBannersWhere } from "./banner-notice";
  import { registerAttachmentSink, registerSessionSwitchSink, composeToComposer, focusComposer } from "./composer-bridge";
  import { appendDraftAttachments } from "./composer-draft";
+-
 +import { installEmbeddedAgentBridge } from "./embedded-agent-bridge";
- 
  type ViewName = import("./components/BarItem").ViewName;
  export function App() {
-@@ -39,6 +40,7 @@ export function App() {
+ 	const t = useT();
  	const { locale } = useI18n();
  	const { chat, send, dismissNotice, pushNotice, terminal } = useChat();
  	const sharedReadOnly = chat.state?.sharedConversation?.readOnly === true;
@@ -6209,7 +6394,7 @@ index ed4839f..64a2e66 100644
  						<div className="setup-done">{t("installFailed")}</div>
  						<pre className="setup-detail">{installResult.detail}</pre>
 diff --git a/web/src/components/TopBar.tsx b/web/src/components/TopBar.tsx
-index ae43ddb..d8ec068 100644
+index ae43ddb..cc07511 100644
 --- a/web/src/components/TopBar.tsx
 +++ b/web/src/components/TopBar.tsx
 @@ -1,3 +1,4 @@
@@ -6235,7 +6420,13 @@ index ae43ddb..d8ec068 100644
  		"host:ctx": (
  			<span className="chip" data-tip={t("contextUsage")}>
  				<span className="chip-sub">
-@@ -944,6 +945,7 @@ export function TopBar({
+@@ -938,12 +939,11 @@ export function TopBar({
+ 		[...pinnedOverflowItems, ...droppedEntries],
+ 		(id) => slotRank.get(id) ?? 999999,
+ 	);
+-
+ 	const menuIcon = (it: UiSlotEntry): string | null => (it.icon && !/[a-z]/i.test(it.icon) ? it.icon : null);
+-
  	const hideTopbarText = chat.settings?.uiLayout?.topbarText === false;
  	return (
  		<header className={`topbar${hideTopbarText ? " no-labels" : ""}`} data-pi-anchor="topbar">
