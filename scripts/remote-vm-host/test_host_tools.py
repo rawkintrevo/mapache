@@ -94,11 +94,18 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(defined_xml.find("cpu").get("mode"), "host-passthrough")
         self.assertEqual(defined_xml.find("./devices/disk/source").get("file"), original_disk)
 
+    def test_release_catalog_selects_stable_tag_without_following_symlinks(self):
+        tag, release = helper.selected_release()
+        self.assertEqual(tag, "v7")
+        self.assertEqual(release["imageVersion"], "ubuntu-24.04-v7")
+        self.assertEqual(helper.image_path_for_release(release), helper.IMAGE_DIR / "ubuntu-24.04-v7.qcow2")
+        self.assertEqual(helper.image_version_for_path(helper.IMAGE_DIR / "ubuntu-24.04-v6.qcow2"), "ubuntu-24.04-v6")
+
     def test_status_checks_network_and_base_image_before_admitting_host(self):
         for active, readable, expected in [(False, True, False), (True, False, False), (True, True, True)]:
             def runner(command, **kwargs):
                 return SimpleNamespace(returncode=0, stdout=f"Active: {'yes' if active else 'no'}\n")
-            with patch.object(helper.os, "access", return_value=readable), patch.object(helper.Path, "exists", return_value=True), patch.object(helper.shutil, "which", return_value="/usr/bin/cloud-localds"):
+            with patch.object(helper.os, "access", return_value=readable), patch.object(helper.Path, "exists", return_value=True), patch.object(helper, "selected_image_ready", return_value=readable), patch.object(helper.shutil, "which", return_value="/usr/bin/cloud-localds"):
                 self.assertEqual(helper.handle(["status"], runner=runner)["ready"], expected)
 
     def test_install_creates_readable_public_key_and_restricted_account(self):

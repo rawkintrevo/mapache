@@ -228,23 +228,26 @@ recovery, and rollback constraints.
 ## Runner Images
 
 The supported runner image is built from `session-runner/Dockerfile.gcp-runner`
-and published as:
+and published under the stable package name:
 
 ```text
-us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner
+us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:stable
 ```
 
-Release automation also publishes immutable `gcp-runner-<source-commit>` tags.
-The former `pi-chrome` key and
-`us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:pi-chrome`
-tag remain a temporary compatibility alias for persisted sessions and rollback.
-`functions/runnerCatalog.helpers.js` maps that key/tag to the canonical
-`gcp-runner` image before provisioning, restart, resize, or automation launch;
-new session documents always persist the canonical key/tag. A running service
-keeps its existing digest until it is explicitly restarted or recreated.
-Registry cleanup recognizes both release prefixes and keeps deployed digests;
-remove the legacy alias only after old services and revisions are drained and
-the rollback window has ended.
+Release automation keeps that package name stable and publishes immutable
+`sha-<full-source-commit>` tags plus short-lived `pr-<number>-<source-commit>`
+tags. The `stable` channel is promoted from the already-built digest; it is
+never rebuilt during promotion. The remote VM payload uses the separate
+`remote-vm-runner` package name.
+
+The former `session-runner:gcp-runner` and `session-runner:pi-chrome` refs
+remain explicit compatibility aliases for persisted sessions and rollback.
+`functions/runnerCatalog.helpers.js` maps those refs to the canonical
+`gcp-runner` offering before provisioning, restart, resize, or automation
+launch. A session with a recorded `runnerImageDigest` uses the immutable
+package digest for subsequent execution, while freshness compares it with the
+current stable channel. Registry cleanup recognizes both canonical packages
+and transitional aliases and keeps deployed/rollback digests.
 
 Chrome desktop bootstrap waits for Xvfb to accept a real X client connection before launching
 x11vnc or Chromium. x11vnc starts first after that readiness gate, so the loopback VNC listener

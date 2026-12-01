@@ -23,7 +23,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST_PATH = ROOT / "manifest.json"
-IMAGE_VERSION_RE = re.compile(r"^ubuntu-24\.04-v[0-9]+$")
+IMAGE_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_NAME_RE = re.compile(
     r"(^|[-_.])(id_rsa|id_ed25519|authorized_keys)([-_.]|$)"
@@ -54,8 +54,12 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict:
 def validate_manifest(manifest: dict) -> None:
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1:
         raise BuildError("guest manifest schemaVersion must be 1")
-    if not IMAGE_VERSION_RE.fullmatch(str(manifest.get("imageVersion", ""))):
-        raise BuildError("guest imageVersion must be ubuntu-24.04-vN")
+    release = manifest.get("release") or {}
+    if release.get("imageName") != "mapache-remote-guest" or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", str(release.get("releaseTag", ""))):
+        raise BuildError("guest release metadata is invalid")
+    image_version = manifest.get("imageVersion")
+    if image_version is not None and not IMAGE_VERSION_RE.fullmatch(str(image_version)):
+        raise BuildError("guest imageVersion must be ubuntu-24.04-vN when supplied")
     distribution = manifest.get("distribution") or {}
     if distribution != {
         "id": "ubuntu",
@@ -315,7 +319,9 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
         image_info = qemu_info(output, runner)
         result = {
             "schemaVersion": 1,
-            "imageVersion": manifest["imageVersion"],
+            "imageName": manifest["release"]["imageName"],
+            "releaseTag": manifest["release"]["releaseTag"],
+            "imageVersion": manifest.get("imageVersion"),
             "baseImage": base,
             "payload": payload_info,
             "virtualSize": image_info.get("virtual-size"),
@@ -335,7 +341,9 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
 
 def plan(base_image: Path | None, payload: Path | None, output: Path | None, manifest: dict) -> dict:
     result = {
-        "imageVersion": manifest["imageVersion"],
+        "imageName": manifest["release"]["imageName"],
+        "releaseTag": manifest["release"]["releaseTag"],
+        "imageVersion": manifest.get("imageVersion"),
         "base": manifest["base"],
         "resources": manifest["resources"],
         "runtime": manifest["runtime"],

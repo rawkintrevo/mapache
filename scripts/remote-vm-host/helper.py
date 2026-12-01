@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Forced-command boundary for the Mapache libvirt management account."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,15 +22,107 @@ GUEST_NETWORK_CIDR = "192.168.250.0/24"
 STORAGE_DIR = Path("/var/lib/mapache-vm")
 IMAGE_DIR = STORAGE_DIR / "images"
 DISK_DIR = STORAGE_DIR / "disks"
-IMAGE_VERSION = "ubuntu-24.04-v7"
-LEGACY_IMAGE_VERSIONS = ("ubuntu-24.04-v5", "ubuntu-24.04-v4")
-IMAGE_PATH = IMAGE_DIR / f"{IMAGE_VERSION}.qcow2"
-IMAGE_PATHS = {version: IMAGE_DIR / f"{version}.qcow2" for version in (IMAGE_VERSION, *LEGACY_IMAGE_VERSIONS)}
+RELEASE_CATALOG_PATH = Path("/etc/mapache-vm/release-catalog.json")
+SOURCE_RELEASE_CATALOG_PATH = Path(__file__).with_name("release-catalog.json")
+# Compatibility exports for callers that used the old constants. The active
+# release and all retained legacy paths come from release-catalog.json below.
+def _source_release_catalog():
+    try:
+        return json.loads(SOURCE_RELEASE_CATALOG_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"releases": {}}
+
+
+_SOURCE_RELEASES = _source_release_catalog().get("releases", {})
+IMAGE_VERSION = next((entry.get("imageVersion") for entry in _SOURCE_RELEASES.values()
+                      if entry.get("releaseTag") == _source_release_catalog().get("stableRelease")), None)
+LEGACY_IMAGE_VERSIONS = tuple(entry.get("imageVersion") for tag, entry in _SOURCE_RELEASES.items()
+                              if tag != _source_release_catalog().get("stableRelease") and entry.get("imageVersion"))
+IMAGE_PATH = IMAGE_DIR / f"{IMAGE_VERSION}.qcow2" if IMAGE_VERSION else None
+IMAGE_PATHS = {version: IMAGE_DIR / f"{version}.qcow2" for version in (IMAGE_VERSION, *LEGACY_IMAGE_VERSIONS) if version}
 DISK_SIZE = "40G"
 VCPUS = 2
 MEMORY_MIB = 8192
 ALLOWED_ACTIONS = {"status", "capacity", "inspect", "create", "configure", "resize", "start", "stop", "destroy", "forward"}
 ID_PATTERN = re.compile(r"^mapache-ws-[a-z0-9][a-z0-9-]{0,62}$")
+RELEASE_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+IMAGE_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def load_release_catalog():
+    path = RELEASE_CATALOG_PATH if RELEASE_CATALOG_PATH.is_file() else SOURCE_RELEASE_CATALOG_PATH
+    try:
+        catalog = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("managed guest release catalog is invalid") from error
+    if catalog.get("schemaVersion") != 1 or not RELEASE_TAG_RE.fullmatch(str(catalog.get("stableRelease", ""))):
+        raise ValueError("managed guest release catalog is invalid")
+    releases = catalog.get("releases")
+    if not isinstance(releases, dict) or not releases:
+        raise ValueError("managed guest release catalog has no releases")
+    for tag, release in releases.items():
+        if not RELEASE_TAG_RE.fullmatch(str(tag)) or not isinstance(release, dict):
+            raise ValueError("managed guest release tag is invalid")
+        if release.get("releaseTag") != tag or not IMAGE_VERSION_RE.fullmatch(str(release.get("imageVersion", ""))):
+            raise ValueError("managed guest release metadata is invalid")
+        filename = str(release.get("fileName", ""))
+        if not filename.endswith(".qcow2") or Path(filename).name != filename:
+            raise ValueError("managed guest release filename is invalid")
+        checksum = release.get("diskSha256")
+        if checksum is not None and not SHA256_RE.fullmatch(str(checksum)):
+            raise ValueError("managed guest release checksum is invalid")
+    if catalog["stableRelease"] not in releases:
+        raise ValueError("managed guest stable release is missing")
+    return catalog
+
+
+def release_for_tag(tag):
+    catalog = load_release_catalog()
+    release = catalog["releases"].get(str(tag))
+    if not release:
+        raise ValueError(f"managed guest release is not available: {tag}")
+    return release
+
+
+def selected_release():
+    catalog = load_release_catalog()
+    return catalog["stableRelease"], catalog["releases"][catalog["stableRelease"]]
+
+
+def image_path_for_release(release):
+    return IMAGE_DIR / release["fileName"]
+
+
+def release_for_path(path):
+    path = Path(path)
+    try:
+        catalog = load_release_catalog()
+    except ValueError:
+        catalog = {"releases": {}}
+    for release in catalog.get("releases", {}).values():
+        if image_path_for_release(release) == path:
+            return release
+    return None
+
+
+def selected_image_ready():
+    _, release = selected_release()
+    path = image_path_for_release(release)
+    if path.is_symlink() or not path.exists() or not os.access(path, os.R_OK):
+        return False
+    expected = release.get("diskSha256")
+    sidecar = path.with_name(f"{path.name}.manifest.json")
+    if expected:
+        return hashlib.sha256(path.read_bytes()).hexdigest() == expected
+    if not sidecar.is_file():
+        return False
+    try:
+        manifest = json.loads(sidecar.read_text())
+        image_sha = manifest.get("imageSha256")
+        return bool(image_sha) and hashlib.sha256(path.read_bytes()).hexdigest() == image_sha
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def valid_guest_id(value):
@@ -68,10 +161,8 @@ def parse_state(output):
 
 
 def image_version_for_path(path):
-    for version, image_path in IMAGE_PATHS.items():
-        if str(path) == str(image_path):
-            return version
-    return None
+    release = release_for_path(path)
+    return release.get("imageVersion") if release else None
 
 
 def inspect_guest(guest_id, *, runner=subprocess.run):
@@ -79,7 +170,7 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
     if getattr(info, "returncode", 1) != 0:
         return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
                 "diskName": f"{guest_id}.qcow2", "exists": False, "state": "stopped", "supportsResize": True,
-                "guestIp": None, "autostart": False}
+                "guestIp": None, "autostart": False, "guestImageVersion": None, "guestImageRelease": None}
     # The image has no QEMU guest agent; the managed NAT network provides
     # DHCP leases that libvirt can inspect without guest-installed software.
     addresses = virsh_optional("domifaddr", guest_id, "--source", "lease", runner=runner)
@@ -88,7 +179,7 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
     marker = DISK_DIR / f"{guest_id}.config-id"
     config_id = marker.read_text().strip() if marker.is_file() and (DISK_DIR / f"{guest_id}.seed.iso").is_file() else None
     state = parse_state(getattr(info, "stdout", ""))
-    headed_chrome = False
+    headed_chrome = None
     if state == "running":
         # The live domain XML identifies the actual backing chain even when
         # QEMU owns the disk. Retained older overlays keep their original base.
@@ -99,14 +190,17 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
                 source = disk.find("source")
                 backing = disk.find("backingStore/source")
                 if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2"):
-                    headed_chrome = backing is not None and image_version_for_path(backing.get("file"))
+                    headed_chrome = release_for_path(backing.get("file")) if backing is not None else None
                     break
     cpu = re.search(r"^CPU\(s\):\s+(\d+)", info.stdout, re.MULTILINE)
     memory = re.search(r"^Max memory:\s+(\d+) KiB", info.stdout, re.MULTILINE)
     return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
             "supportsResize": True, "vcpus": int(cpu[1]) if cpu else None,
             "memoryMiB": int(memory[1]) // 1024 if memory else None,
-            "guestImageVersion": headed_chrome or None, "diskName": f"{guest_id}.qcow2", "exists": True, "supportsWorkspaceHostname": True,
+            "guestImageName": "mapache-remote-guest" if headed_chrome else None,
+            "guestImageVersion": headed_chrome.get("imageVersion") if headed_chrome else None,
+            "guestImageRelease": headed_chrome.get("releaseTag") if headed_chrome else None,
+            "diskName": f"{guest_id}.qcow2", "exists": True, "supportsWorkspaceHostname": True,
             "state": state,
             "guestIp": ip_match.group(1) if ip_match else None, "autostart": autostart,
             "configurationId": config_id}
@@ -137,10 +231,12 @@ def create_guest(guest_id, *, runner=subprocess.run):
     existing = inspect_guest(guest_id, runner=runner)
     disk = DISK_DIR / f"{guest_id}.qcow2"
     if not disk.exists():
-        if not IMAGE_PATH.exists():
-            raise ValueError(f"guest image {IMAGE_PATH} is not installed")
+        _, release = selected_release()
+        image_path = image_path_for_release(release)
+        if not selected_image_ready():
+            raise ValueError(f"selected guest release {release['releaseTag']} is not installed or verified")
         DISK_DIR.mkdir(mode=0o750, parents=True, exist_ok=True)
-        runner(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(IMAGE_PATH), str(disk), DISK_SIZE], check=True, text=True, capture_output=True)
+        runner(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(image_path), str(disk), DISK_SIZE], check=True, text=True, capture_output=True)
     if not existing["exists"]:
         with tempfile.NamedTemporaryFile("w", prefix="mapache-vm-", suffix=".xml", delete=False) as xml_file:
             xml_file.write(guest_xml(guest_id))
@@ -273,8 +369,9 @@ def handle(arguments, *, runner=subprocess.run):
         network_ready = network.returncode == 0 and bool(re.search(
             r"^Active:\s+yes\s*$", network.stdout or "", re.MULTILINE))
         return {"version": VERSION, "network": NETWORK, "guestId": None,
-                "ready": bool(network_ready and Path("/dev/kvm").exists() and os.access(IMAGE_PATH, os.R_OK)
+                "ready": bool(network_ready and Path("/dev/kvm").exists() and selected_image_ready()
                               and shutil.which("cloud-localds")),
+                "stableRelease": selected_release()[0],
                 "virsh": result.stdout[-12000:]}
     if action == "inspect":
         if not guest_id:

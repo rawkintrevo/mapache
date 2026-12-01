@@ -9,6 +9,8 @@ const {sessionStatusUpdate} = require("./sessionLifecycle.helpers");
 const {runtimeSessionStateUpdate} = require("./runtimeReservation.helpers");
 const {
   REMOTE_GUEST_DISK_GIB,
+  REMOTE_GUEST_IMAGE_NAME,
+  REMOTE_GUEST_RELEASE,
   REMOTE_GUEST_IMAGE_VERSION,
   REMOTE_GUEST_MEMORY_MIB,
   REMOTE_GUEST_VCPUS,
@@ -110,7 +112,11 @@ function createRemoteVmLifecycleService(dependencies = {}) {
       agentRuntimeBootInstanceId: result.bootId,
       agentRuntimeGeneration: descriptor.generation,
       lastError: null,
-      runtimeProvider: {...descriptor, guestResources: applied, guestImageVersion: result.guestImageVersion || descriptor.guestImageVersion, state: "running", guestIp: result.guestIp || descriptor.guestIp},
+      runtimeProvider: {...descriptor, guestResources: applied,
+        guestImageName: result.guestImageName || descriptor.guestImageName,
+        guestImageRelease: result.guestImageRelease || descriptor.guestImageRelease,
+        guestImageVersion: result.guestImageVersion || descriptor.guestImageVersion,
+        state: "running", guestIp: result.guestIp || descriptor.guestIp},
       ...(session.provisioningOperationId ? {
         provisioningState: "completed",
         provisioningAttemptCompletedAt: now(),
@@ -270,6 +276,8 @@ function createRemoteVmLifecycleService(dependencies = {}) {
         targetState: kind === "stop" ? "stopped" : kind === "delete" ? "deleted" : "running",
         guestName: descriptor.guestName || remoteGuestName(descriptor.workspaceId),
         diskName: descriptor.dataDiskName || remoteDiskName(descriptor.workspaceId),
+        imageName: descriptor.guestImageName || REMOTE_GUEST_IMAGE_NAME,
+        imageRelease: descriptor.guestImageRelease || REMOTE_GUEST_RELEASE,
         imageVersion: descriptor.guestImageVersion || REMOTE_GUEST_IMAGE_VERSION,
         providerGeneration: descriptor.generation,
         createdAt: timestamp,
@@ -426,6 +434,8 @@ function createRemoteVmLifecycleService(dependencies = {}) {
       guest: {
         guestName: context.descriptor.guestName,
         diskName: context.descriptor.dataDiskName,
+        imageName: context.descriptor.guestImageName,
+        imageRelease: context.descriptor.guestImageRelease,
         imageVersion: context.descriptor.guestImageVersion,
         resources: context.descriptor.guestResources,
       },
@@ -505,7 +515,11 @@ function createRemoteVmLifecycleService(dependencies = {}) {
       const targetState = operation.kind === "delete" ? "deleted" : operation.kind === "stop" ? "stopped" : "running";
       if (workspaceSnap.exists) {
         txSet(transaction, workspaceRef, {
-          runtimeProvider: {...context.descriptor, guestImageVersion: observed.guestImageVersion || context.descriptor.guestImageVersion, state: targetState, guestIp: observed.guestIp || context.descriptor.guestIp},
+          runtimeProvider: {...context.descriptor,
+            guestImageName: observed.guestImageName || context.descriptor.guestImageName,
+            guestImageRelease: observed.guestImageRelease || context.descriptor.guestImageRelease,
+            guestImageVersion: observed.guestImageVersion || context.descriptor.guestImageVersion,
+            state: targetState, guestIp: observed.guestIp || context.descriptor.guestIp},
           runtimeProviderState: targetState,
           runtimeProviderOperationId: ref.id,
           lastError: null,
@@ -769,7 +783,9 @@ function normalizeObserved(value, descriptor) {
   const state = String(value.state || "unknown").toLowerCase();
   return {
     exists: value.exists !== false,
-    guestImageVersion: /^ubuntu-24\.04-v[457]$/.test(String(value.guestImageVersion || "")) ? value.guestImageVersion : null,
+    guestImageName: value.guestImageName === "mapache-remote-guest" ? value.guestImageName : null,
+    guestImageRelease: /^[a-z0-9][a-z0-9._-]{0,63}$/.test(String(value.guestImageRelease || "")) ? value.guestImageRelease : null,
+    guestImageVersion: /^ubuntu-24\.04-v[4567]$/.test(String(value.guestImageVersion || "")) ? value.guestImageVersion : null,
     supportsResize: value.supportsResize === true,
     vcpus: value.vcpus ?? null,
     memoryMiB: value.memoryMiB ?? null,

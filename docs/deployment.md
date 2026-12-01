@@ -235,22 +235,33 @@ gcloud storage buckets add-iam-policy-binding gs://pi-agents-cloud-build-cache \
   --role=roles/storage.objectCreator --project pi-agents-cloud
 ```
 
-The catalog exposes one canonical runner image, `gcp-runner`. Build and push it from the repository root with the checked-in Cloud Build file:
+The catalog exposes one canonical runner image, `gcp-runner`, at the stable
+package reference
+`us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:stable`.
+Build the candidate with the checked-in Cloud Build file, record its immutable
+digest, and promote the stable channel only from that digest:
 
 ```bash
-gcloud builds submit session-runner --config session-runner/cloudbuild.gcp-runner.yaml --project pi-agents-cloud
+gcloud builds submit session-runner --config session-runner/cloudbuild.gcp-runner.yaml \
+  --substitutions=_IMAGE=us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:manual \
+  --project pi-agents-cloud
+# Use the verified gcp-runner@sha256:... reference for canary/rollout evidence.
 firebase deploy --only functions --project pi-agents-cloud
 firebase deploy --only hosting --project pi-agents-cloud
 ```
 
-Record the resulting Artifact Registry digest and verify the `gcp-runner` tag before deploying Hosting. Functions must deploy before Hosting so the API recognizes the catalog, capability metadata, reservation, and signed browser access fields. A canary must then exercise Chrome launch, authenticated noVNC, MCP/QA attachment, popup windows, persistence, shell coexistence, stop, and replacement launch; delete the canary sessions and workspace afterward.
+Functions must deploy before Hosting so the API recognizes the catalog,
+capability metadata, reservation, and signed browser access fields. A canary
+must exercise Chrome launch, authenticated noVNC, MCP/QA attachment, popup
+windows, persistence, shell coexistence, stop, and replacement launch; delete
+the canary sessions and workspace afterward.
 
-The previous `pi-chrome` compatibility tag and persisted image key are retained
-for rollback and existing session documents. The catalog resolves them to
-`gcp-runner` for new provisioning, restart, resize, and automation services;
-the release workflow publishes only the new canonical tag. Do not delete the
-legacy tag or its digests until no Cloud Run service/revision depends on them
-and the rollback window is closed.
+The previous `session-runner:gcp-runner` and `session-runner:pi-chrome`
+references remain explicit compatibility aliases for rollback and existing
+session documents. The catalog resolves them to `gcp-runner`; new session
+records use the stable package and sessions with an observed digest execute
+that immutable reference. Do not delete legacy tags or their digests until no
+Cloud Run service/revision depends on them and the rollback window is closed.
 
 Production Cloud Functions run as `mapache-api@pi-agents-cloud.iam.gserviceaccount.com`. Per-session Cloud Run services run as `mapache-runner@pi-agents-cloud.iam.gserviceaccount.com`. Do not use `mapache-session-runner@...`; that service account does not exist in the project. The API service account must have `roles/iam.serviceAccountUser` on the runner service account, `roles/eventarc.eventReceiver` on the project so Firestore-triggered 2nd-gen functions can receive events, and `roles/logging.viewer` so the authenticated session Logs modal can read the selected runner's Cloud Run entries. Restore the project-level bindings with:
 
@@ -282,9 +293,14 @@ gcloud projects add-iam-policy-binding pi-agents-cloud \
   --condition=None
 ```
 
-`.github/workflows/runner-images.yml` detects changes affecting the sole `gcp-runner` image. Pull requests build revision-tagged canaries without moving the compatibility tag. Main pushes and explicitly authorized manual runs may publish the compatibility tag after the immutable revision tag succeeds. Immutable tags include the complete source commit, so a different commit cannot overwrite a prior revision tag.
-
-The workflow publishes the immutable `gcp-runner-<source-commit>` tag and, when publishing is enabled, the `gcp-runner` compatibility tag. Keep this mapping in `scripts/runner-image-release.mjs` so a successful build cannot leave the compatibility tag pointing at an older runner revision.
+`.github/workflows/runner-images.yml` detects changes affecting the stable
+`gcp-runner` and `remote-vm-runner` packages. Pull requests build
+`pr-<number>-<source-commit>` canaries without moving `:stable`. Main pushes
+build immutable `sha-<full-source-commit>` tags, refuse an existing immutable
+tag, and may promote `:stable` only from the verified digest. The release
+record contains the package, tag, immutable reference, digest, source commit,
+and Cloud Build URL; keep this contract in `functions/runnerReleases.json` and
+`scripts/runner-image-release.mjs`.
 
 Runner-image jobs submit Cloud Builds asynchronously and poll the Cloud Build API for an authoritative terminal status. They do not stream the default Cloud Build log bucket, so the GitHub Actions service identity needs build submission/status permissions but does not need log-object read access. A successful status gates digest lookup and compatibility-tag publication; failure, internal error, timeout, cancellation, expiration, or an unknown status fails the matrix job. Each successful job summary records the Cloud Build URL, immutable image tag, digest, and source revision.
 
@@ -353,11 +369,10 @@ cutover or rollback evidence, and pass `--execute` only for an isolated target.
 ### Runner registry retention
 
 `scripts/runner-registry-cleanup.mjs` owns the cleanup policies for the
-`us-central1` Artifact Registry repository `pi-agents`. Recognized PR images
-expire two days after image creation; revision-tagged releases expire after
-seven days. Untagged images, custom QA tags, compatibility tags (including
-`gcp-runner`, legacy `pi-chrome`, and `latest`), and unrelated packages are retained. Historical
-duplicate-variant tags are recognized. A keep rule overrides deletion for
+`us-central1` Artifact Registry repository `pi-agents`. Recognized PR images expire two days after image creation; revision-tagged
+releases expire after seven days. Untagged images, custom QA tags, `:stable`
+compatibility tags, legacy `session-runner` aliases, and unrelated packages are
+retained. Historical duplicate-variant tags are recognized. A keep rule overrides deletion for
 digests referenced by Cloud Run service templates, existing revisions, and jobs.
 An unresolved deployed image or incomplete inventory aborts the refresh.
 
@@ -401,7 +416,7 @@ is needed. See [Google's cleanup policy documentation](https://docs.cloud.google
 - Keep `QA_LOGIN_SECRET` out of source files, browser builds, logs, and checked-in QA artifacts.
 - Runner image changes require a Cloud Build push; existing Cloud Run services keep their current image/revision until restarted, recreated, or updated.
 - The `gcp-runner` image build validates `python3 --version`, and the runner unit suite keeps that Python 3 contract aligned with the Dockerfile.
-- The supported runner image tag is `gcp-runner`; immutable release tags use `gcp-runner-<source-commit>`. The legacy `pi-chrome` tag/prefix remains protected for the compatibility and rollback window; historical Cloud Run services are not purged by this cutover.
+- The supported runner image package is `gcp-runner` with `:stable`; immutable release tags use `sha-<full-source-commit>`. The legacy `session-runner` aliases remain protected for the compatibility and rollback window; historical Cloud Run services are not purged by this cutover.
 - Chrome image builds run the bounded `check-chrome-runtime.js` and `chrome-smoke.js` checks before publishing, but production canary verification is still required after Functions and Hosting deploy.
 - Chrome desktop supervision changes require rebuilding and publishing `gcp-runner`; existing Cloud Run services retain their current runner revision until restarted or recreated. The runner gates dependent process launch on Xvfb readiness and requires CDP plus loopback VNC readiness before reporting a browser runtime as ready. No Functions or Hosting deployment is needed when the browser status/API contract is unchanged.
 - Do not put developer maintenance notes under `community/`.

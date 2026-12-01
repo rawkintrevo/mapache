@@ -18,8 +18,16 @@ function affectedRunnerVariants(files, options = {}) {
   const affected = new Set(explicit);
   const runnerFiles = changed.filter((file) => file.startsWith("session-runner/"));
   const catalogChanged = changed.some((file) => file === "functions/runnerCatalog.json" || file === "functions/runnerCatalog.helpers.js");
+  const releaseContractChanged = changed.some((file) => [
+    "functions/runnerReleases.json",
+    "scripts/runner-image-release.mjs",
+    "scripts/affected-runner-images.mjs",
+    "scripts/generate-runner-catalog.mjs",
+    ".github/workflows/runner-images.yml",
+  ].includes(file));
 
   if (catalogChanged) affected.add(SUPPORTED_VARIANT);
+  if (releaseContractChanged) for (const variant of ALL_VARIANTS) affected.add(variant);
   for (const file of runnerFiles) {
     const directVariant = imageVariantForFile(file);
     if (directVariant) affected.add(directVariant);

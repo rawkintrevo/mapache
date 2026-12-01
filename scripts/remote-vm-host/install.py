@@ -18,6 +18,8 @@ import shutil
 import subprocess
 import sys
 
+from helper import selected_image_ready, selected_release
+
 INSTALL_VERSION = "1"
 APP_USER = "mapache-vm"
 CONFIG_DIR = Path("/etc/mapache-vm")
@@ -28,6 +30,7 @@ HELPER_PATH = Path("/usr/local/libexec/mapache-vm-helper")
 STORAGE_DIR = Path("/var/lib/mapache-vm")
 NETWORK_NAME = "mapache-vm"
 NETWORK_XML = CONFIG_DIR / "network.xml"
+RELEASE_CATALOG_SOURCE = Path(__file__).with_name("release-catalog.json")
 NETWORK_CIDR = "192.168.250.0/24"
 NETWORK_GATEWAY = "192.168.250.1"
 ALLOWED_PACKAGES = (
@@ -141,6 +144,12 @@ def readiness(*, runner=run, os_release=None, root=Path("/")):
         result = runner(["virsh", "-c", "qemu:///system", "net-info", NETWORK_NAME], check=False, capture=True)
         network = result.returncode == 0 and bool(re.search(r"^Active:\s+yes\s*$", result.stdout or "", re.MULTILINE))
     storage = shutil.disk_usage(STORAGE_DIR if STORAGE_DIR.exists() else Path("/var/lib"))
+    try:
+        stable_release, release = selected_release()
+        image_verified = selected_image_ready()
+        image_name = release["fileName"]
+    except (OSError, ValueError, KeyError):
+        stable_release, image_verified, image_name = None, False, None
     return {
         "version": INSTALL_VERSION,
         "os": {"id": os_release.get("ID", ""), "version": os_release.get("VERSION_ID", "")},
@@ -154,7 +163,10 @@ def readiness(*, runner=run, os_release=None, root=Path("/")):
         "networkReady": network,
         "hostKeyFingerprint": host_key_fingerprint(),
         "storagePath": str(STORAGE_DIR),
-        "ready": bool(kvm and libvirt and network and all(command_state.values())),
+        "stableRelease": stable_release,
+        "selectedImage": image_name,
+        "selectedImageVerified": image_verified,
+        "ready": bool(kvm and libvirt and network and all(command_state.values()) and image_verified),
     }
 
 
@@ -249,6 +261,7 @@ def install(public_key, *, runner=run, dry_run=False):
     ensure_managed_file(HELPER_PATH.with_name("mapache_guest_config.py"),
                         Path(__file__).with_name("mapache_guest_config.py").read_text(),
                         0o644, "Managed guest configuration")
+    ensure_managed_file(CONFIG_DIR / "release-catalog.json", RELEASE_CATALOG_SOURCE.read_text(), 0o644, '"imageName": "mapache-remote-guest"')
     ensure_user(runner=runner)
     marker = CONFIG_DIR / "managed-account"
     marker.write_text(f"mapache-vm installer version {INSTALL_VERSION}\n")

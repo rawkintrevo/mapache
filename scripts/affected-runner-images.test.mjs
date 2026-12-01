@@ -19,6 +19,11 @@ test("GCP-only seeded skills do not select the VM image", () => {
   assert.deepEqual(affectedRunnerVariants(["session-runner/seeded-skills/web.md"]), ["gcp-runner"]);
 });
 
+test("release tooling changes select both independent images", () => {
+  assert.deepEqual(affectedRunnerVariants(["scripts/runner-image-release.mjs"]), ["gcp-runner", "remote-vm-runner"]);
+  assert.deepEqual(affectedRunnerVariants([".github/workflows/runner-images.yml"]), ["gcp-runner", "remote-vm-runner"]);
+});
+
 test("explicit retired variants are ignored", () => {
   assert.deepEqual(affectedRunnerVariants([], {variants: ["pi-chrome", "pi-n64", "codex-web"]}), []);
 });

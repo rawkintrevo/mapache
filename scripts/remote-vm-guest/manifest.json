@@ -1,5 +1,9 @@
 {
   "schemaVersion": 1,
+  "release": {
+    "imageName": "mapache-remote-guest",
+    "releaseTag": "v7"
+  },
   "imageVersion": "ubuntu-24.04-v7",
   "distribution": {
     "id": "ubuntu",

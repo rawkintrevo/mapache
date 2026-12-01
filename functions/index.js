@@ -36,7 +36,7 @@ const {
   toClientDoc,
 } = require("./backendUtils.helpers");
 const {resolveHarness} = require("./runnerCatalog.helpers");
-const {resolveRunnerImage} = require("./runnerImages.helpers");
+const {resolveRunnerImage, resolveSessionRunnerImage} = require("./runnerImages.helpers");
 const {routeRequest: apiRouteRequest} = require("./apiRoutes.helpers");
 const {dispatchApiRoute} = require("./apiDispatch.helpers");
 const {createApiHandlers} = require("./apiHandlers.helpers");
@@ -271,6 +271,7 @@ const sessionCreationService = createSessionCreationService({
   reserveWorkspaceSyncSession,
   resolveHarness,
   resolveRunnerImage,
+  resolveSessionRunnerImage,
   runtimeGatewayBaseUrl: () => remoteVmGatewayBaseUrl(),
   runtimeProviderEnabled: () => isRuntimeProviderEnabled(),
   requireWorkspace,
@@ -950,8 +951,8 @@ async function listSessions(uid, workspaceId) {
 function currentRunnerImageReference(session = {}) {
   try {
     if (session.imageKey || session.image) {
-      const resolved = resolveRunnerImage(session.imageKey ? {imageKey: session.imageKey} : {image: session.image});
-      if (resolved.image) return resolved.image;
+      const resolved = resolveSessionRunnerImage(session);
+      if (resolved?.image) return resolved.image;
     }
   } catch (error) {
     logger.warn("current runner image catalog lookup failed", {

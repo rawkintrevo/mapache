@@ -58,11 +58,12 @@
       "harnessId": "pi",
       "variant": "chrome",
       "label": "gcp-runner",
-      "image": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner",
+      "image": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:stable",
       "legacyImageKeys": [
         "pi-chrome"
       ],
       "legacyImages": [
+        "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner",
         "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:pi-chrome"
       ],
       "capabilities": {

@@ -1,7 +1,10 @@
 # Versioned remote VM guest image
 
-`manifest.json` is the v7 guest contract for the remote-libvirt provider:
+`manifest.json` describes the `mapache-remote-guest` release contract for the
+remote-libvirt provider. The current stable release tag is `v7`, backed by
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
+The release tag and image version are separate so promoting a future release
+does not require changing the stable guest image name.
 The base image is a dated Ubuntu release artifact with a checked-in SHA-256;
 the builder refuses a changed or unverified base image.
 
@@ -21,7 +24,7 @@ configuration before preparing the QCOW2 payload:
 gcloud builds submit session-runner \
   --project pi-agents-cloud \
   --config session-runner/cloudbuild.remote-vm-runner.yaml \
-  --substitutions=_IMAGE=us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:remote-vm-runner
+  --substitutions=_IMAGE=us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner:manual
 ```
 
 Record the resulting image digest and use that immutable reference in the
@@ -30,13 +33,17 @@ inputs to this build.
 
 ```bash
 scripts/remote-vm-guest/prepare-repaired-vm-payload.sh \
-  us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner@sha256:VM_IMAGE_DIGEST \
+  us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner@sha256:VM_IMAGE_DIGEST \
   /tmp/mapache-guest-payload
 
 scripts/remote-vm-guest/build-image.py \
   --base-image /var/tmp/ubuntu-24.04-server-cloudimg-amd64.img \
   --payload /tmp/mapache-guest-payload \
   --output /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+
+# Promote only after the sidecar checksum and KVM/auth checks pass. The host
+# release catalog maps the stable tag to this immutable file; existing overlays
+# continue to use their original backing image.
 ```
 
 The resulting image contains no owner, host, Firebase, model-provider, or SSH
