@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
   "upstream": {
-    "repository": "https://github.com/xing-shuyin/pi-web-ui",
+    "repository": "https://github.com/xing-shuyin/keel",
     "releaseChannel": "stable",
-    "releaseApiUrl": "https://api.github.com/repos/xing-shuyin/pi-web-ui/releases/latest",
-    "commitApiUrl": "https://api.github.com/repos/xing-shuyin/pi-web-ui/commits/{tag}",
-    "packageName": "pi-web-ui",
-    "version": "0.122.0",
+    "releaseApiUrl": "https://api.github.com/repos/xing-shuyin/keel/releases/latest",
+    "commitApiUrl": "https://api.github.com/repos/xing-shuyin/keel/commits/{tag}",
+    "packageName": "keel-agent",
+    "version": "0.128.0",
     "requiredFiles": [
       "package.json",
       "package-lock.json",
@@ -58,6 +58,6 @@
     ]
   },
   "patches": [
-    "patches/managed-v0122.patch"
+    "patches/managed-v0128.patch"
   ]
 }

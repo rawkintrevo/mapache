@@ -13,10 +13,10 @@ function fixture() {
 
 function release(overrides = {}) {
 	return {
-		tag: "v0.122.0",
-		version: "0.122.0",
-		commit: "6a3a5e705f8084d2c9afee408b5c3dce9cf1e1c6",
-		archiveUrl: "https://github.com/xing-shuyin/pi-web-ui/archive/refs/tags/v0.122.0.tar.gz",
+		tag: "v0.128.0",
+		version: "0.128.0",
+		commit: "e3e485691a58c551294a7fc33ed327f963df3a5f",
+		archiveUrl: "https://github.com/xing-shuyin/keel/archive/refs/tags/v0.128.0.tar.gz",
 		...overrides,
 	};
 }
@@ -26,7 +26,10 @@ test("the manifest is a release policy rather than a manually pinned source", ()
 	assert.equal(manifest.schemaVersion, 2);
 	assert.equal(manifest.upstream.commit, undefined);
 	assert.equal(manifest.upstream.archiveSha256, undefined);
-	assert.equal(manifest.upstream.version, "0.122.0");
+	assert.equal(manifest.upstream.repository, "https://github.com/xing-shuyin/keel");
+	assert.equal(manifest.upstream.version, "0.128.0");
+	assert.equal(manifest.upstream.packageName, "keel-agent");
+	assert.deepEqual(manifest.patches, ["patches/managed-v0128.patch"]);
 	assert.equal(manifest.piSdk.version, "1.6.0");
 	assert.equal(manifest.piSdk.releaseChannel, "latest");
 });

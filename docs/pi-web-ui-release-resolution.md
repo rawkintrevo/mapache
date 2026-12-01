@@ -2,40 +2,57 @@
 
 ## Scope
 
-Issues #591 and #590 upgrade the embedded pi-web-ui and Pi coding-agent SDK while keeping
-the Mapache integration fail-closed on a known-compatible managed target.
+The embedded pi-web-ui build resolves the latest stable upstream release at
+build time, verifies its release commit and package identity, applies one
+release-specific managed integration patch, installs the latest compatible Pi
+SDK, and fails closed on baseline or compatibility drift. The manifest does
+not pin an upstream commit, archive hash, or fallback release; resolved values
+are recorded only in `build-info.json`.
 
-The build policy in
-session-runner/upstream/pi-web-ui/manifest.json records the managed targets
-pi-web-ui `0.122.0` and `@earendil-works/pi-coding-agent` `1.6.0`. The
-resolver still uses the GitHub stable-release and npm registry metadata
-endpoints, but it rejects a release or package that differs from those targets.
-build.mjs verifies the source package identity, applies the release-specific
-managed integration patch strictly, installs the exact SDK version, records the
-actual installed pi-ai metadata, and fails before producing a runtime directory
-when a compatibility check fails. There is no fallback to an older release.
+## v0.128 managed integration (#676)
 
-The current audit target is GitHub release
-v0.122.0 (https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.122.0),
-commit 6a3a5e705f8084d2c9afee408b5c3dce9cf1e1c6, with Pi SDK `1.6.0` and
-pi-ai `1.6.0`. A future stable release must either be intentionally selected in
-the manifest and accept the managed patch or fail the candidate image build
-until its integration is ported.
+The active target is upstream release
+[v0.128.0](https://github.com/xing-shuyin/keel/releases/tag/v0.128.0), commit
+`e3e485691a58c551294a7fc33ed327f963df3a5f`, package `keel-agent`, with the
+Pi SDK resolved from the `latest` channel and the managed `pi-mcp-adapter`
+compatibility contract retained.
 
-## v0.123 migration in progress (#676)
+The active manifest applies only
+`session-runner/upstream/pi-web-ui/patches/managed-v0128.patch`. This combined
+patch was generated against a clean v0.128.0 source and applies with strict
+`git apply --check`; it contains the managed core engine bridge, run
+controller, bounded drain, workspace-request continuation, native Goal
+persistence/restore/resume, model catalog, managed credentials/reference
+handling, embedding bridge, and their regression tests. The older
+`managed-v0123-*` patches remain historical audit artifacts and are not
+stacked or applied by the manifest.
+
+Validation has passed `npm run typecheck`, `npm run build`, the focused
+managed/core/control-socket Vitest suite, and strict application of the patch
+to a clean v0.128.0 source archive. The full upstream test gate and release
+image checks remain required before publication or deployment. Existing Cloud
+Run revisions are unchanged; rollout requires a new validated image and
+revision, with the current image retained for rollback.
+
+The v0.128 port also fixes two release-specific integration boundaries:
+Keel prompt rendering appends the image-owned operating reference without
+relying on the removed legacy runtime-factory hook, and embedded-agent access
+renewal forces a clean WebSocket reconnect so renewed credentials are used
+without stale terminal ownership or retry backoff.
+
+## Historical v0.123 migration checkpoint (#676)
 
 The upstream v0.123.0 release (commit
 `db6ff914de6cd1509edb224919dda2d547272f12`) changes the package identity to
 `keel-agent` and replaces the old `AgentService`/`AgentServiceDaemon` runtime
-with `packages/keel/src/app/core-engine.ts`. The active manifest remains on the
-last integrated target above. Fresh builds fail safely on the newer stable
-release until the complete managed integration is validated; changing only
-the version or package name cannot repair the runtime.
+with `packages/keel/src/app/core-engine.ts`. This checkpoint preceded the
+v0.128 port documented above; its candidate patch is retained only as migration
+history. Changing only the version or package name cannot repair the runtime.
 
 ### Combined candidate checkpoint
 
 `session-runner/upstream/pi-web-ui/patches/managed-v0123-candidate.patch` is the
-current **inactive combined candidate**. It applies directly to the official
+historical **inactive combined candidate**. It applies directly to the official
 v0.123.0 baseline; do not stack the component patches below on top of it. Those
 files remain incremental audit artifacts. The combined patch includes their
 changes, retained managed server/web integration, and the new
