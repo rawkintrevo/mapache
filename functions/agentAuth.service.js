@@ -474,7 +474,7 @@ function sessionHarnessId(session = {}) {
   const imageKey = String(session.imageKey || "").trim().toLowerCase();
   if (imageKey.startsWith("pi-")) return "pi";
   const image = String(session.image || "").trim().toLowerCase();
-  if (isAgentImageKey(imageKey) || /session-runner:(?:pi-chrome|gcp-runner)(?:@|$)/.test(image)) return "pi";
+  if (isAgentImageKey(imageKey) || /(?:session-runner:(?:pi-chrome|gcp-runner)|gcp-runner:stable|gcp-runner@sha256:[a-f0-9]{64})(?:@|$)/.test(image)) return "pi";
   return "";
 }
 

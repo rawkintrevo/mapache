@@ -4,6 +4,7 @@ import {readFile} from "node:fs/promises";
 
 const workflow = await readFile(new URL("../.github/workflows/runner-images.yml", import.meta.url), "utf8");
 const cloudbuild = await readFile(new URL("../session-runner/cloudbuild.gcp-runner.yaml", import.meta.url), "utf8");
+const remoteCloudbuild = await readFile(new URL("../session-runner/cloudbuild.remote-vm-runner.yaml", import.meta.url), "utf8");
 const dockerfile = await readFile(new URL("../session-runner/Dockerfile.gcp-runner", import.meta.url), "utf8");
 const buildScript = await readFile(new URL("../session-runner/upstream/pi-web-ui/build.mjs", import.meta.url), "utf8");
 
@@ -16,7 +17,7 @@ test("runner image builds avoid log streaming and wait for Cloud Build status", 
 
 test("runner image digest lookup happens only after a successful build", () => {
   const successIndex = workflow.indexOf("SUCCESS)");
-  const digestIndex = workflow.indexOf("digest=$(gcloud artifacts docker images describe");
+  const digestIndex = workflow.lastIndexOf("digest=$(gcloud artifacts docker images describe");
 
   assert.notEqual(successIndex, -1);
   assert.ok(digestIndex > successIndex);
@@ -50,6 +51,15 @@ test("fast cache hits restore before dependency installation", () => {
   const installIndex = buildScript.indexOf('run("npm", ["ci"]');
   assert.ok(restoreIndex >= 0);
   assert.ok(installIndex > restoreIndex);
+});
+
+test("runner image publication uses stable package names and digest promotion", () => {
+  assert.match(workflow, /functions\/runnerReleases\.json/);
+  assert.match(workflow, /Reusing existing immutable runner release/);
+  assert.match(workflow, /immutable=\"\$\{image%%:\*\}@\$\{digest\}\"/);
+  assert.match(workflow, /docker tags add \"\$immutable\" \"\$compatibility\"/);
+  assert.match(cloudbuild, /gcp-runner:manual/);
+  assert.match(remoteCloudbuild, /remote-vm-runner:manual/);
 });
 
 test("runner image publication is gated by the pi-web-ui page and bundle smoke test", () => {

@@ -1196,8 +1196,14 @@ async function deployedRunnerImageMetadata(client, serviceName, session, service
     if (typeof dependencies.getCurrentRunnerImageDigest === "function") {
       currentDigest = await dependencies.getCurrentRunnerImageDigest(session);
     }
+    const selectedImage = canonicalRunnerImageReference({...session, runnerImageDigest: ""}) || session.image || "";
+    const packageName = selectedImage.replace(/@sha256:[0-9a-f]{64}$/i, "").replace(/:[^/:]+$/, "");
+    const runnerImageReference = /^sha256:[0-9a-f]{64}$/i.test(String(digest)) ?
+      `${packageName}@${String(digest).toLowerCase()}` :
+      `${packageName}${String(digest).startsWith("@") ? digest : `@${digest}`}`;
     return {
       runnerImageDigest: digest,
+      runnerImageReference,
       runnerImageCurrentDigest: currentDigest || null,
       runnerImageFreshness: getSessionImageFreshness({
         ...session,

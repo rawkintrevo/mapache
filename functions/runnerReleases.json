@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "registry": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents",
+  "stableTag": "stable",
+  "runners": {
+    "gcp-runner": {
+      "package": "gcp-runner",
+      "source": "session-runner/Dockerfile.gcp-runner",
+      "cloudBuild": "session-runner/cloudbuild.gcp-runner.yaml",
+      "legacyImages": [
+        "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner",
+        "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:pi-chrome"
+      ]
+    },
+    "remote-vm-runner": {
+      "package": "remote-vm-runner",
+      "source": "session-runner/Dockerfile.remote-vm-runner",
+      "cloudBuild": "session-runner/cloudbuild.remote-vm-runner.yaml",
+      "legacyImages": [
+        "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:remote-vm-runner"
+      ]
+    }
+  }
+}

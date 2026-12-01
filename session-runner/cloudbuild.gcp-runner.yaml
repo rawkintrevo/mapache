@@ -1,5 +1,5 @@
 substitutions:
-  _IMAGE: us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/session-runner:gcp-runner
+  _IMAGE: us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/gcp-runner:manual
   _CACHE_BUCKET: pi-agents-cloud-build-cache
   _CACHE_PREFIX: pi-web-ui
   _SKIP_UPSTREAM_TESTS: "1"

@@ -40,6 +40,7 @@ class GuestImageTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), str(expected))
 
     def test_manifest_pins_guest_contract(self):
+        self.assertEqual(self.manifest["release"], {"imageName": "mapache-remote-guest", "releaseTag": "v7"})
         self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v7")
         self.assertEqual(self.manifest["runtime"]["source"], "session-runner/Dockerfile.remote-vm-runner")
         self.assertEqual(self.manifest["runtime"]["sourceVariant"], "remote-vm-runner")
@@ -139,6 +140,8 @@ class GuestImageTests(unittest.TestCase):
 
     def test_dry_run_contains_persistence_and_upgrade_contract(self):
         result = builder.plan(None, None, Path("guest.qcow2"), self.manifest)
+        self.assertEqual(result["imageName"], "mapache-remote-guest")
+        self.assertEqual(result["releaseTag"], "v7")
         self.assertEqual(result["resources"]["diskGiB"], 40)
         self.assertIn("/var/lib/mapache/workspace/home", result["durablePaths"])
         self.assertEqual(self.manifest["build"]["upgradePolicy"], "new-workspaces-only-unless-explicit-migration")

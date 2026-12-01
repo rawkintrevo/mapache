@@ -14,6 +14,8 @@ const fixtures = () => [
 ];
 
 test("only recognized PR/revision tag formats enter deletion rules", () => {
+  assert.equal(classifyTag("pr-1-abcdef012345"), "pr");
+  assert.equal(classifyTag(`sha-${"a".repeat(40)}`), "revision");
   assert.equal(classifyTag("gcp-runner-pr-1-abcdef012345"), "pr");
   assert.equal(classifyTag(`gcp-runner-${"a".repeat(40)}`), "revision");
   assert.equal(classifyTag("pi-chrome-pr-1-abcdef012345"), "pr");
@@ -24,7 +26,17 @@ test("only recognized PR/revision tag formats enter deletion rules", () => {
   }
 });
 
-test("canonical gcp-runner releases follow the same retention boundaries", () => {
+test("canonical stable-name packages follow the same retention boundaries", () => {
+  const images = [
+    image(11, ["pr-11-abcdef012345"], 3),
+    {...image(12, [`sha-${"d".repeat(40)}`], 8), package: runner.replace("session-runner", "gcp-runner")},
+    {...image(13, ["stable"], 90), package: runner.replace("session-runner", "gcp-runner")},
+  ];
+  const plan = buildPlan({images, now});
+  assert.deepEqual(plan.candidates.map((candidate) => candidate.digest), [digest(11), digest(12)]);
+});
+
+test("legacy gcp-runner releases remain recognized", () => {
   const images = [
     image(8, ["gcp-runner-pr-8-abcdef012345"], 3),
     image(9, [`gcp-runner-${"c".repeat(40)}`], 8),

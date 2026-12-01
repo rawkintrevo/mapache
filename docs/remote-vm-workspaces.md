@@ -435,21 +435,23 @@ accepts the full managed address range. Deploy API and both provisioning and
 remote-operation workers together; existing Cloud Run runners do not need
 new revisions. Live guest boot and broker readiness remain the rollout gate.
 
-The checked-in `scripts/remote-vm-guest/manifest.json` defines guest image
-`ubuntu-24.04-v7`: Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
+The checked-in `scripts/remote-vm-guest/manifest.json` defines the
+`mapache-remote-guest` release contract. The current stable tag is `v7`,
+backed by Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
 thin-provisioned QCOW2 disk. `build-image.py` verifies the dated Ubuntu cloud
 image SHA-256 before producing a standalone QCOW2, validates an immutable
 `remote-vm-runner` payload, and records a sidecar manifest with the base,
-upstream digest, guest overlay, payload and output hashes. The VM packaging
-entry point requires a content-addressed `remote-vm-runner` image; mutable tags
-are not accepted.
+upstream digest, guest release tag, payload provenance, and output hash. The
+VM packaging entry point requires a content-addressed
+`remote-vm-runner@sha256:...` image; mutable tags are not accepted.
 
-`prepare-repaired-vm-payload.sh` is the v7 packaging entry point. It calls the
-immutable extraction command and overlays only the committed #682 guest files,
-recording their source commit and individual hashes in `payload.json`. No
-upstream runner release is rebuilt for this repair. v7 is installed alongside
-earlier versions: the provider default is v7 for newly created workspaces,
-while existing descriptors and retained disks are never silently rebased.
+`release-catalog.json` is the host-owned selector. It maps the stable guest
+name and release tag to an immutable local QCOW2 filename and retains v4/v5/v6
+compatibility entries for inspection and rollback. The helper verifies the
+selected file before creating a new overlay; existing overlays continue to use
+the backing path recorded in their domain XML. Promotion or rollback changes
+the selector only and never renames, replaces, or rebases a live backing
+image.
 
 The payload reuses the pinned `pi-web-ui-v1` runtime and session runner, so the
 guest has the existing pi-web-ui experience and native terminal protocol. The
@@ -771,24 +773,25 @@ overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
 session runners do not need a new revision; the gateway does.
 
 
-### v7 default guest image (#746)
+### v7 stable guest release (#746)
 
-New remote VMs use `ubuntu-24.04-v7`, containing the five-minute authorization
-renewal from #743 and the current minimal interactive Bash home-path rule.
-Version v6 is not reused because its previous rollout was reverted. The host
-helper keeps recognizing v4/v5 backing images for retained guests, and the
-backend accepts v7 inspection results for Chrome capability detection.
+New remote VMs select the `mapache-remote-guest` release tag `v7`, containing
+the five-minute authorization renewal from #743 and the current minimal
+interactive Bash home-path rule. The host catalog keeps v4/v5/v6/v7 entries;
+a v6 entry is compatibility metadata and is not selected unless an inventory
+proves that the artifact exists. Functions records both the selected release
+hint and the observed backing release, without treating a queued default as
+proof of deployment.
 
-The manifest, host helper default and backend default must move together.
-Build with the existing immutable remote-runner payload workflow, recording the
-source image digest, committed overlay hashes and final image checksum. Install
-v7 beside v5 before updating the host helper. Merging code or deploying Functions
-alone does not install an image on the remote host. Existing guests retain their
-original backing image and require a separate explicit runtime update.
+Build with the immutable remote-runner payload workflow, recording the source
+image digest, committed overlay hashes and final image checksum. Install a
+new QCOW2 beside prior releases, verify its sidecar, then update the host
+catalog's stable selector. Merging code or deploying Functions alone does not
+install a guest image on the remote host. Existing guests retain their original
+backing file; rollback changes only the selector for future overlays.
 
 Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
 `resizeQueuedSession`, `vmGatewayResolve_v2` and `remoteVmCredentials_v2` for the
 shared provider/default and inspection changes. Standard Cloud Run session
 runners need no new revision; the gateway renewal revision from #743 is already
-compatible. Rollback restores the previous helper/default for future creation;
-keep all image files referenced by existing overlays.
+compatible. Keep all image files referenced by existing overlays.

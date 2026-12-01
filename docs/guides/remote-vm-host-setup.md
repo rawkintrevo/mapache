@@ -44,16 +44,16 @@ key as the managed account. No private SSH key is installed on the host.
 
 ## Install the guest image
 
-Build the pinned `ubuntu-24.04-v7` image using the instructions in
+Build the current `mapache-remote-guest` release using the instructions in
 [`scripts/remote-vm-guest/README.md`](../../scripts/remote-vm-guest/README.md),
 then use the install block below. The managed account and libvirt's QEMU
 user both need read access to the credential-free base image.
 
-Install v7 beside the earlier images. Reinstall the matching `install.py`,
-`helper.py`, and `mapache_guest_config.py` from the same release before the
-readiness check; the helper selects v7 for new workspaces while retained
-disks continue to reference their original backing image. Do not overwrite or
-rebase an image that an existing QCOW2 overlay references.
+Install a new release beside earlier images. The root-owned
+`release-catalog.json` selects the stable release by tag and records the
+immutable filename; retained disks continue to reference their original
+backing image. Do not overwrite, rename, or rebase an image that an existing
+QCOW2 overlay references.
 
 The following is the complete operator-side install/check block. It verifies
 the sidecar checksum before any privileged write, updates the existing
@@ -67,10 +67,12 @@ manifest="$image.manifest.json"
 expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["imageSha256"])' "$manifest")"
 observed="$(sha256sum "$image" | awk '{print $1}')"
 test "$expected" = "$observed"
-stage=$(sudo mktemp /var/lib/mapache-vm/images/.chrome-v7-XXXXXX)
-sudo install -o root -g root -m 0644 "$image" "$stage" &&
-  sudo ln "$stage" /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2 || exit 1
-sudo rm "$stage"
+stage=$(sudo mktemp /var/lib/mapache-vm/images/.mapache-guest-XXXXXX)
+sudo install -o root -g root -m 0644 "$image" "$stage"
+sudo install -o root -g root -m 0644 "$manifest" "/var/lib/mapache-vm/images/$(basename "$manifest")"
+sudo install -o root -g root -m 0644 release-catalog.json /etc/mapache-vm/release-catalog.json
+sudo mv -n "$stage" /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+sudo rm -f "$stage"
 sudo install -o root -g root -m 0755 helper.py /usr/local/libexec/mapache-vm-helper
 sudo install -o root -g root -m 0644 mapache_guest_config.py /usr/local/libexec/mapache_guest_config.py
 sudo python3 install.py --check-only --json
@@ -110,9 +112,12 @@ python3 install.py --check-only --json
 ```
 
 `ready: true` requires KVM, libvirt, the required commands, the managed NAT
-network and the storage path. A missing `/dev/kvm`, inactive libvirt service or
-missing `virsh` is an actionable failure. The host fingerprint and capacity
-fields are safe to copy into the Mapache setup form; no private key is printed.
+network, the storage path, and a verified QCOW2 for the catalog's stable
+release. A missing `/dev/kvm`, inactive libvirt service, missing `virsh`,
+missing release sidecar, or checksum mismatch is an actionable failure. The
+response reports `stableRelease`, `selectedImage`, and
+`selectedImageVerified`; the host fingerprint and capacity fields are safe to
+copy into the Mapache setup form. No private key is printed.
 
 Re-running the install command is supported. The managed public key is added
 only once, retained guest disks and unrelated libvirt resources are preserved,
