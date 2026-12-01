@@ -814,8 +814,12 @@ requested digest before creating a QCOW2 overlay. It never substitutes the
 host's current stable release. Retries, starts, and lost-response recovery keep
 the persisted image identity. Existing descriptors without a digest retain
 their legacy reader path, and existing overlays keep their original backing
-file. Image identity is shown read-only in workspace details; changing it on an
-existing disk is not supported.
+file. For those descriptors, `guestImageVersion` identifies the retained
+backing image while `guestImageRelease` remains a desired/default release hint;
+the legacy current-default hint may differ from that version, while explicit
+image selections and digest-pinned descriptors must match. Image identity is
+shown read-only in workspace details; changing it on an existing disk is not
+supported.
 
 After staging an already-built compatible image beside the existing QCOW2
 files, run the routine host updater to install the matching helper and release

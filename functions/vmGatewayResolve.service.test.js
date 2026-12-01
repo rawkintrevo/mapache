@@ -150,6 +150,18 @@ test("remote resolution is owner and generation fenced and returns only the SSH 
   }
 });
 
+test("retained v5 guests remain reachable when the descriptor carries the v7 default hint", async () => {
+  const f = fixture();
+  const retained = {...f.workspace.runtimeProvider,
+    guestImageRelease: "v7",
+    guestImageVersion: "ubuntu-24.04-v5",
+    guestImageSha256: null,
+  };
+  f.workspace.runtimeProvider = retained;
+  f.session.runtimeProvider = retained;
+  assert.equal((await f.call()).transport, "ssh");
+});
+
 test("workspace URL namespace must match the signed remote token", async () => {
   const f = fixture();
   for (const suffix of ["/", "/assets/app.js", "/ws"]) {

@@ -55,9 +55,9 @@ function request(token, body = {}) {
   return {method: "POST", headers: {authorization: `Bearer ${token}`}, body};
 }
 
-function setup() {
+function setup(runtimeProvider = descriptor) {
   fixtures.clear();
-  fixtures.set("workspaces/workspace-1", {ownerUid: "owner-1", runtimeProvider: descriptor});
+  fixtures.set("workspaces/workspace-1", {ownerUid: "owner-1", runtimeProvider});
   fixtures.set("workspaces/workspace-1/sessions/session-1", {
     ownerUid: "owner-1",
     workspaceId: "workspace-1",
@@ -66,7 +66,7 @@ function setup() {
     browserAccessTokenSecret: "browser-secret",
     agentRuntimeGeneration: 4,
     agentRuntimeBootInstanceId: "boot-1",
-    runtimeProvider: descriptor,
+    runtimeProvider,
     authSelection: {harness: "pi", providers: {openai: "openai-entry", "github-cli": "github-entry"}},
     environmentEntryIds: ["env-1"],
     mcpConfig: {mcpServers: {custom: {url: "https://mcp.example.test"}}},
@@ -136,6 +136,18 @@ test("remote credential broker denies forged, stale, and other-owner tokens", as
     secret: "browser-secret", sessionId: "session-1", workspaceId: "workspace-1",
   });
   await assert.rejects(() => service.resolve(request(foreign)), (error) => error.status === 404);
+});
+
+test("retained v5 guests renew credentials with the v7 default hint", async () => {
+  const retained = {...descriptor,
+    guestImageRelease: "v7",
+    guestImageVersion: "ubuntu-24.04-v5",
+    guestImageSha256: null,
+  };
+  const {service, token} = setup(retained);
+  const result = await service.resolve(request(token));
+  assert.equal(result.ok, true);
+  assert.equal(result.generation, 4);
 });
 
 

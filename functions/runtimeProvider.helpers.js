@@ -134,7 +134,19 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
         !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(descriptor.guestImageRelease)) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageRelease"});
     }
-    if (descriptor.guestImageVersion !== `ubuntu-24.04-${descriptor.guestImageRelease}`) {
+    if (!/^ubuntu-24\.04-v[0-9]+$/.test(descriptor.guestImageVersion)) {
+      throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageVersion"});
+    }
+    // Before image selection was introduced, retained descriptors did not
+    // carry a digest and could have a release hint from the then-current
+    // default alongside the version of their existing backing image. Keep
+    // those descriptors readable: the version identifies the retained image,
+    // while a mismatched current-default hint is tolerated only for the
+    // legacy, digest-free shape. Explicit image selections remain pinned.
+    const releaseMatchesVersion = descriptor.guestImageVersion === `ubuntu-24.04-${descriptor.guestImageRelease}`;
+    const legacyDefaultHint = descriptor.guestImageSha256 == null &&
+      descriptor.guestImageRelease === REMOTE_GUEST_RELEASE;
+    if (!releaseMatchesVersion && !legacyDefaultHint) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageVersion"});
     }
     if (descriptor.guestImageSha256 != null && !/^[0-9a-f]{64}$/.test(descriptor.guestImageSha256)) {
