@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -94,6 +95,78 @@ def image_path_for_release(release):
     return IMAGE_DIR / release["fileName"]
 
 
+def release_is_compatible(release):
+    capabilities = release.get("capabilities") if isinstance(release.get("capabilities"), dict) else {}
+    return release.get("selectableForNewWorkspaces") is True and all(
+        capabilities.get(name) is True for name in ("terminal", "chrome", "npm"))
+
+
+def release_manifest(release):
+    image_path = image_path_for_release(release)
+    manifest_path = image_path.with_name(f"{image_path.name}.manifest.json")
+    if image_path.is_symlink() or not image_path.is_file() or manifest_path.is_symlink() or not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    image_sha = str(manifest.get("imageSha256", ""))
+    if (manifest.get("releaseTag") != release.get("releaseTag") or
+            manifest.get("imageVersion") != release.get("imageVersion") or
+            not SHA256_RE.fullmatch(image_sha)):
+        return None
+    return manifest
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as image:
+        for chunk in iter(lambda: image.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def release_available(release, *, verify_image=False):
+    manifest = release_manifest(release)
+    if not manifest:
+        return None
+    image_path = image_path_for_release(release)
+    expected = manifest["imageSha256"]
+    if verify_image:
+        try:
+            if sha256_file(image_path) != expected:
+                return None
+        except OSError:
+            return None
+    return {**release, "imageSha256": expected}
+
+
+def guest_image_inventory():
+    catalog = load_release_catalog()
+    releases = catalog["releases"]
+    selectable = [(tag, release) for tag, release in releases.items() if release_is_compatible(release)]
+    selectable.sort(key=lambda item: (int(item[1].get("selectionOrder", 0)), item[0]), reverse=True)
+    selected = selectable[:3]
+    stable = catalog["stableRelease"]
+    if stable in releases and release_is_compatible(releases[stable]) and all(tag != stable for tag, _ in selected):
+        selected = selected[:2] + [(stable, releases[stable])] if len(selected) >= 3 else selected + [(stable, releases[stable])]
+    entries = []
+    for tag, release in selected:
+        available = release_available(release)
+        capabilities = release.get("capabilities") if isinstance(release.get("capabilities"), dict) else {}
+        entries.append({
+            "releaseTag": tag,
+            "imageVersion": release["imageVersion"],
+            "label": str(release.get("label", release["imageVersion"]))[:96],
+            "selectionOrder": int(release.get("selectionOrder", 0)),
+            "selectable": True,
+            "available": available is not None,
+            "imageSha256": available["imageSha256"] if available else None,
+            "capabilities": {key: capabilities.get(key) is True for key in ("terminal", "chrome", "npm")},
+        })
+    return {"imageName": catalog.get("imageName"), "stableRelease": stable, "releases": entries}
+
+
 def release_for_path(path):
     path = Path(path)
     try:
@@ -107,22 +180,7 @@ def release_for_path(path):
 
 
 def selected_image_ready():
-    _, release = selected_release()
-    path = image_path_for_release(release)
-    if path.is_symlink() or not path.exists() or not os.access(path, os.R_OK):
-        return False
-    expected = release.get("diskSha256")
-    sidecar = path.with_name(f"{path.name}.manifest.json")
-    if expected:
-        return hashlib.sha256(path.read_bytes()).hexdigest() == expected
-    if not sidecar.is_file():
-        return False
-    try:
-        manifest = json.loads(sidecar.read_text())
-        image_sha = manifest.get("imageSha256")
-        return bool(image_sha) and hashlib.sha256(path.read_bytes()).hexdigest() == image_sha
-    except (OSError, json.JSONDecodeError):
-        return False
+    return any(entry["available"] for entry in guest_image_inventory()["releases"])
 
 
 def valid_guest_id(value):
@@ -165,12 +223,45 @@ def image_version_for_path(path):
     return release.get("imageVersion") if release else None
 
 
+def image_identity_for_path(path):
+    release = release_for_path(path)
+    if not release:
+        return {"guestImageName": None, "guestImageRelease": None,
+                "guestImageVersion": None, "guestImageSha256": None}
+    manifest = release_manifest(release)
+    return {"guestImageName": "mapache-remote-guest", "guestImageRelease": release["releaseTag"],
+            "guestImageVersion": release["imageVersion"],
+            "guestImageSha256": manifest["imageSha256"] if manifest else None}
+
+
+def disk_backing_image(guest_id, *, runner=subprocess.run):
+    disk = DISK_DIR / f"{guest_id}.qcow2"
+    if not disk.is_file():
+        return None
+    result = runner(["qemu-img", "info", "--output=json", str(disk)], check=False, text=True, capture_output=True)
+    if getattr(result, "returncode", 1) != 0:
+        return None
+    try:
+        info = json.loads(result.stdout)
+    except (ValueError, TypeError):
+        return None
+    backing = info.get("full-backing-filename") or info.get("backing-filename")
+    if not backing:
+        return None
+    path = Path(backing)
+    if not path.is_absolute():
+        path = disk.parent / path
+    return path
+
+
 def inspect_guest(guest_id, *, runner=subprocess.run):
     info = virsh_optional("dominfo", guest_id, runner=runner)
     if getattr(info, "returncode", 1) != 0:
+        backing_path = disk_backing_image(guest_id, runner=runner)
+        image = image_identity_for_path(backing_path) if backing_path else None
         return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
                 "diskName": f"{guest_id}.qcow2", "exists": False, "state": "stopped", "supportsResize": True,
-                "guestIp": None, "autostart": False, "guestImageVersion": None, "guestImageRelease": None}
+                "guestIp": None, "autostart": False, **(image or {})}
     # The image has no QEMU guest agent; the managed NAT network provides
     # DHCP leases that libvirt can inspect without guest-installed software.
     addresses = virsh_optional("domifaddr", guest_id, "--source", "lease", runner=runner)
@@ -179,27 +270,27 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
     marker = DISK_DIR / f"{guest_id}.config-id"
     config_id = marker.read_text().strip() if marker.is_file() and (DISK_DIR / f"{guest_id}.seed.iso").is_file() else None
     state = parse_state(getattr(info, "stdout", ""))
-    headed_chrome = None
-    if state == "running":
-        # The live domain XML identifies the actual backing chain even when
-        # QEMU owns the disk. Retained older overlays keep their original base.
-        xml = virsh_optional("dumpxml", guest_id, runner=runner)
-        if xml.returncode == 0:
-            domain = ET.fromstring(xml.stdout)
-            for disk in domain.findall("./devices/disk"):
-                source = disk.find("source")
-                backing = disk.find("backingStore/source")
-                if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2"):
-                    headed_chrome = release_for_path(backing.get("file")) if backing is not None else None
-                    break
+    # The domain definition identifies the backing release while running and
+    # stopped. A disk left by a lost create response is inspected separately.
+    xml = virsh_optional("dumpxml", guest_id, *( ["--inactive"] if state == "stopped" else []), runner=runner)
+    image = None
+    if xml.returncode == 0:
+        domain = ET.fromstring(xml.stdout)
+        for disk_element in domain.findall("./devices/disk"):
+            source = disk_element.find("source")
+            backing = disk_element.find("backingStore/source")
+            if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2") and backing is not None:
+                image = image_identity_for_path(backing.get("file"))
+                break
+    if image is None:
+        backing_path = disk_backing_image(guest_id, runner=runner)
+        image = image_identity_for_path(backing_path) if backing_path else None
     cpu = re.search(r"^CPU\(s\):\s+(\d+)", info.stdout, re.MULTILINE)
     memory = re.search(r"^Max memory:\s+(\d+) KiB", info.stdout, re.MULTILINE)
     return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
             "supportsResize": True, "vcpus": int(cpu[1]) if cpu else None,
             "memoryMiB": int(memory[1]) // 1024 if memory else None,
-            "guestImageName": "mapache-remote-guest" if headed_chrome else None,
-            "guestImageVersion": headed_chrome.get("imageVersion") if headed_chrome else None,
-            "guestImageRelease": headed_chrome.get("releaseTag") if headed_chrome else None,
+            **(image or {}),
             "diskName": f"{guest_id}.qcow2", "exists": True, "supportsWorkspaceHostname": True,
             "state": state,
             "guestIp": ip_match.group(1) if ip_match else None, "autostart": autostart,
@@ -227,16 +318,32 @@ def guest_xml(guest_id):
 </domain>\n'''
 
 
-def create_guest(guest_id, *, runner=subprocess.run):
+def create_guest(guest_id, selection=None, *, runner=subprocess.run):
     existing = inspect_guest(guest_id, runner=runner)
     disk = DISK_DIR / f"{guest_id}.qcow2"
+    if selection is None:
+        tag, release = selected_release()
+        expected_sha = None
+    else:
+        if (not isinstance(selection, dict) or set(selection) != {"imageRelease", "imageSha256"} or
+                not RELEASE_TAG_RE.fullmatch(str(selection.get("imageRelease", ""))) or
+                not SHA256_RE.fullmatch(str(selection.get("imageSha256", "")))):
+            raise ValueError("guest image selection is invalid")
+        tag = selection["imageRelease"]
+        release = release_for_tag(tag)
+        if not release_is_compatible(release):
+            raise ValueError("guest image release is not selectable")
+        expected_sha = selection["imageSha256"]
+    available = release_available(release, verify_image=True)
+    if not available or (expected_sha and available["imageSha256"] != expected_sha):
+        raise ValueError("selected guest release is not installed or verified")
+    expected_sha = expected_sha or available["imageSha256"]
     if not disk.exists():
-        _, release = selected_release()
         image_path = image_path_for_release(release)
-        if not selected_image_ready():
-            raise ValueError(f"selected guest release {release['releaseTag']} is not installed or verified")
         DISK_DIR.mkdir(mode=0o750, parents=True, exist_ok=True)
         runner(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(image_path), str(disk), DISK_SIZE], check=True, text=True, capture_output=True)
+    elif existing.get("guestImageRelease") != tag or existing.get("guestImageSha256") != expected_sha:
+        raise ValueError("existing managed guest disk uses a different image release")
     if not existing["exists"]:
         with tempfile.NamedTemporaryFile("w", prefix="mapache-vm-", suffix=".xml", delete=False) as xml_file:
             xml_file.write(guest_xml(guest_id))
@@ -296,11 +403,11 @@ def resize_guest(guest_id, resources, *, runner=subprocess.run):
     return inspect_guest(guest_id, runner=runner)
 
 
-def mutate_guest(action, guest_id, *, runner=subprocess.run):
+def mutate_guest(action, guest_id, selection=None, *, runner=subprocess.run):
     observed = inspect_guest(guest_id, runner=runner)
     if action == "start":
         if not observed["exists"]:
-            observed = create_guest(guest_id, runner=runner)
+            observed = create_guest(guest_id, selection=selection, runner=runner)
         if observed["state"] != "running":
             ensure_host_cpu_passthrough(guest_id, runner=runner)
             if not (DISK_DIR / f"{guest_id}.seed.iso").is_file():
@@ -368,17 +475,28 @@ def handle(arguments, *, runner=subprocess.run):
         network = virsh_optional("net-info", NETWORK, runner=runner)
         network_ready = network.returncode == 0 and bool(re.search(
             r"^Active:\s+yes\s*$", network.stdout or "", re.MULTILINE))
+        inventory = guest_image_inventory()
         return {"version": VERSION, "network": NETWORK, "guestId": None,
                 "ready": bool(network_ready and Path("/dev/kvm").exists() and selected_image_ready()
                               and shutil.which("cloud-localds")),
-                "stableRelease": selected_release()[0],
+                "supportsImageSelection": True,
+                "guestImages": inventory["releases"],
+                "guestImageName": inventory["imageName"],
+                "stableRelease": inventory["stableRelease"],
                 "virsh": result.stdout[-12000:]}
     if action == "inspect":
         if not guest_id:
             raise ValueError("inspect requires a managed guest id")
         return inspect_guest(guest_id, runner=runner)
-    if action == "create":
-        return create_guest(guest_id, runner=runner)
+    if action in {"create", "start"}:
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("guest image selection too large")
+        try:
+            selection = json.loads(raw) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("guest image selection is invalid") from None
+        return create_guest(guest_id, selection=selection, runner=runner) if action == "create" else mutate_guest(action, guest_id, selection, runner=runner)
     if action == "resize":
         raw = sys.stdin.buffer.read(257)
         if len(raw) > 256:

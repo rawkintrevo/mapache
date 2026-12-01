@@ -225,6 +225,8 @@ async function createWorkspace(uid, payload, dependencies = {}) {
     const desired = guestResources(resources);
     doc.runtimeProvider = createRuntimeDescriptor({backend: REMOTE_LIBVIRT_BACKEND, workspaceId: ref.id,
       ownerUid: uid, hostId: source.hostId, guestResources: desired, region: process.env.SESSION_REGION || "us-central1",
+      guestImageName: "mapache-remote-guest", guestImageRelease: source.guestImageRelease,
+      guestImageVersion: source.guestImageVersion, guestImageSha256: source.guestImageSha256,
       gateway: runtimeGatewayPayload(dependencies.runtimeGatewayBaseUrl?.())});
     await workspaceDb.runTransaction(async (tx) => {
       await checkRemoteHostCapacity(tx, workspaceDb, uid, source.hostId, desired);
@@ -303,7 +305,23 @@ async function normalizeWorkspaceSourcePayload(uid, payload, dependencies = {}) 
     if (!host || (host.ready !== true && host.status !== "ready")) {
       throw httpError(409, "remote_host_not_ready");
     }
-    return {type: REMOTE_LIBVIRT_BACKEND, hostId};
+    if (host.guestImageSelectionSupported !== true || host.guestImageName !== "mapache-remote-guest") {
+      throw httpError(409, "remote_vm_helper_update_required");
+    }
+    const images = Array.isArray(host.guestImages) ? host.guestImages : [];
+    const requestedRelease = String(source.guestImageRelease || "").trim();
+    if (requestedRelease && !/^v[0-9]+$/.test(requestedRelease)) throw httpError(400, "remote_vm_image_release_invalid");
+    const image = requestedRelease ? images.find((entry) => entry.releaseTag === requestedRelease) :
+      images.find((entry) => entry.releaseTag === host.guestImageStableRelease);
+    if (!image || image.selectable !== true || image.capabilities?.terminal !== true ||
+        image.capabilities?.chrome !== true || image.capabilities?.npm !== true) {
+      throw httpError(400, "remote_vm_image_release_invalid");
+    }
+    if (image.available !== true || !/^[0-9a-f]{64}$/.test(String(image.imageSha256 || ""))) {
+      throw httpError(409, "remote_vm_image_release_unavailable");
+    }
+    return {type: REMOTE_LIBVIRT_BACKEND, hostId, guestImageRelease: image.releaseTag,
+      guestImageVersion: image.imageVersion, guestImageSha256: image.imageSha256};
   }
   if (type !== "github") {
     throw httpError(400, "unsupported_workspace_source_type");

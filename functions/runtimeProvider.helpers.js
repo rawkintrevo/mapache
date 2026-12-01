@@ -99,6 +99,7 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
     guestImageName: String(value.guestImageName || REMOTE_GUEST_IMAGE_NAME),
     guestImageRelease: String(value.guestImageRelease || REMOTE_GUEST_RELEASE),
     guestImageVersion: String(value.guestImageVersion || REMOTE_GUEST_IMAGE_VERSION),
+    guestImageSha256: value.guestImageSha256 == null ? null : String(value.guestImageSha256),
     guestName: value.guestName ? safeIdentifier(value.guestName, "guestName") : null,
     guestIp: value.guestIp ? String(value.guestIp).trim() : null,
     guestResources: value.guestResources && typeof value.guestResources === "object" ? {
@@ -133,8 +134,11 @@ function normalizeRuntimeDescriptor(value, {workspaceId, ownerUid, allowMissing 
         !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(descriptor.guestImageRelease)) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageRelease"});
     }
-    if (!/^ubuntu-24\.04-v[0-9]+$/.test(descriptor.guestImageVersion)) {
+    if (descriptor.guestImageVersion !== `ubuntu-24.04-${descriptor.guestImageRelease}`) {
       throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageVersion"});
+    }
+    if (descriptor.guestImageSha256 != null && !/^[0-9a-f]{64}$/.test(descriptor.guestImageSha256)) {
+      throw runtimeDescriptorError("runtime_provider_descriptor_invalid", {field: "guestImageSha256"});
     }
     if (!Number.isInteger(descriptor.guestResources.vcpus) || descriptor.guestResources.vcpus < 1 || descriptor.guestResources.vcpus > 64 ||
         !Number.isInteger(descriptor.guestResources.memoryMiB) || descriptor.guestResources.memoryMiB < 1024 ||
@@ -165,7 +169,7 @@ function normalizeGateway(value) {
   return {baseUrl: url.origin};
 }
 
-function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, generation, dataDiskName, instanceName: vmName, gateway, desiredConfigVersion, hostId, guestImageName, guestImageRelease, guestImageVersion, guestName, guestIp, guestResources} = {}) {
+function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, generation, dataDiskName, instanceName: vmName, gateway, desiredConfigVersion, hostId, guestImageName, guestImageRelease, guestImageVersion, guestImageSha256, guestName, guestIp, guestResources} = {}) {
   return normalizeRuntimeDescriptor({
     version: RUNTIME_DESCRIPTOR_VERSION,
     backend,
@@ -182,6 +186,7 @@ function createRuntimeDescriptor({backend, workspaceId, ownerUid, region, zone, 
     guestImageName,
     guestImageRelease,
     guestImageVersion,
+    guestImageSha256,
     guestName,
     guestIp,
     guestResources,

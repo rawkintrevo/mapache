@@ -42,8 +42,13 @@ function command(client, text, input) {
       stream.stderr.on("data", (data) => { stderr = (stderr + data.toString()).slice(-4096); });
       stream.on("error", () => reject(httpError(502, "remote_host_helper_failed")));
       stream.on("close", (code) => {
-        if (code !== 0) return reject(httpError(502,
-          /no space left|disk full|thin.?disk/i.test(stderr) ? "remote_vm_thin_disk_exhausted" : "remote_host_helper_failed"));
+        if (code !== 0) {
+          const safeCode = /no space left|disk full|thin.?disk/i.test(stderr) ? "remote_vm_thin_disk_exhausted" :
+            /selected guest release is not installed or verified/i.test(stderr) ? "remote_vm_image_release_unavailable" :
+            /existing managed guest disk uses a different image release/i.test(stderr) ? "remote_vm_image_identity_mismatch" :
+            /guest image release is not selectable/i.test(stderr) ? "remote_vm_image_release_invalid" : "remote_host_helper_failed";
+          return reject(httpError(502, safeCode));
+        }
         try { resolve(JSON.parse(output)); } catch { reject(httpError(502, "remote_host_helper_invalid")); }
       });
       if (input !== undefined) stream.end(input);
@@ -105,7 +110,11 @@ function connectRemoteHost(options) {
         ![capacity.cpuCount, capacity.memoryBytes, capacity.freeDiskBytes].every((n) => Number.isFinite(n) && n > 0)) {
       throw httpError(502, "remote_host_helper_invalid");
     }
-    return {hostKeyFingerprint: observed, capacity};
+    return {hostKeyFingerprint: observed, capacity,
+      supportsImageSelection: status.supportsImageSelection === true,
+      guestImageName: status.guestImageName || null,
+      stableRelease: status.stableRelease || null,
+      guestImages: Array.isArray(status.guestImages) ? status.guestImages : []};
   });
 }
 
@@ -116,9 +125,21 @@ async function runRemoteHostCommand(options) {
       (action !== "capacity" && !/^mapache-ws-[a-z0-9][a-z0-9-]{0,62}$/.test(guestName || ""))) {
     throw httpError(400, "remote_host_command_invalid");
   }
-  const input = action === "configure" ? JSON.stringify(options.configuration) :
-    action === "resize" ? JSON.stringify(options.resources) : undefined;
+  let input;
+  if (action === "configure") input = JSON.stringify(options.configuration);
+  else if (action === "resize") input = JSON.stringify(options.resources);
+  else if (["create", "start"].includes(action) &&
+      (options.guest?.imageRelease != null || options.guest?.imageSha256 != null)) {
+    if (!/^v[0-9]+$/.test(String(options.guest.imageRelease || "")) ||
+        !/^[0-9a-f]{64}$/.test(String(options.guest.imageSha256 || ""))) {
+      throw httpError(400, "remote_host_command_invalid");
+    }
+    input = JSON.stringify({imageRelease: options.guest.imageRelease, imageSha256: options.guest.imageSha256});
+  }
   if (action === "configure" && (!input || Buffer.byteLength(input) > 16384)) {
+    throw httpError(400, "remote_host_command_invalid");
+  }
+  if (["create", "start"].includes(action) && input && Buffer.byteLength(input) > 4096) {
     throw httpError(400, "remote_host_command_invalid");
   }
   return withRemoteHost({...options, timeoutMs: options.timeoutMs || 45000}, (client) =>

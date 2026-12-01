@@ -81,6 +81,7 @@ export function WorkspaceEditModal({busy, error = "", workspace, onClose, onSave
           </label>
           {remote ? <>
             <RemoteVmResourceFields resources={resources} onChange={setResources} />
+            <p>Guest image: {workspace.runtimeProvider?.guestImageRelease || workspace.source?.guestImageRelease || "legacy image"}</p>
             <p>Changes apply the next time you start the guest. Stop a running guest first.</p>
           </> : <>
             <SessionResourceSelector

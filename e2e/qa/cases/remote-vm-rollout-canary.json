@@ -6,6 +6,7 @@
   "artifactsDir": "artifacts/qa/remote-vm.rollout-canary",
   "parameters": {
     "remoteHostId": "",
+    "guestImageRelease": "v5",
     "workspaceName": "qa-remote-vm-{{timestamp}}",
     "sessionName": "qa-remote-vm-session-{{timestamp}}"
   },
@@ -17,7 +18,7 @@
   },
   "steps": [
     {"useCase": "cases/login.json"},
-    {"useScript": "scripts/create-remote-vm-canary.json", "parameters": {"remoteHostId": "{{remoteHostId}}", "workspaceName": "{{workspaceName}}", "sessionName": "{{sessionName}}"}},
+    {"useScript": "scripts/create-remote-vm-canary.json", "parameters": {"remoteHostId": "{{remoteHostId}}", "guestImageRelease": "{{guestImageRelease}}", "workspaceName": "{{workspaceName}}", "sessionName": "{{sessionName}}"}},
     {"useScript": "scripts/select-workspace-by-name.json", "parameters": {"workspaceName": "{{workspaceName}}"}},
     {"assert": "snapshot-text", "expected": "Remote VM"},
     {"assert": "network-status", "requestUrlIncludes": "/access-url", "method": "POST", "expectedStatus": 200},

@@ -3,6 +3,7 @@
   "title": "Create a remote VM canary workspace and session",
   "parameters": {
     "remoteHostId": "",
+    "guestImageRelease": "v5",
     "workspaceName": "qa-remote-vm-{{timestamp}}",
     "sessionName": "qa-remote-vm-session-{{timestamp}}"
   },
@@ -17,7 +18,7 @@
       "path": "/api/workspaces",
       "body": {
         "name": "{{workspaceName}}",
-        "source": {"type": "remote-libvirt", "hostId": "{{remoteHostId}}"}
+        "source": {"type": "remote-libvirt", "hostId": "{{remoteHostId}}", "guestImageRelease": "{{guestImageRelease}}"}
       },
       "saveAs": "workspace"
     },
@@ -36,7 +37,7 @@
     {"type": "waitForNetwork", "requestUrlIncludes": "/sessions", "method": "POST", "expectedStatus": 201, "timeoutMs": 30000}
   ],
   "successSignals": [
-    "The workspace source is explicitly remote-libvirt and carries the supplied hostId",
+    "The workspace source is explicitly remote-libvirt, carries the supplied hostId and pins the supplied guest image release",
     "The session request is accepted with the default guest resources"
   ]
 }

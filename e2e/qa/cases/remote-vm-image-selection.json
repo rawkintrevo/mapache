@@ -1,0 +1,28 @@
+{
+  "id": "remote-vm.image-selection",
+  "title": "Remote VM workspace modal selects an installed guest image",
+  "description": "Open workspace creation for a ready remote host, select a non-default installed image, and confirm the chosen release is reflected in the workspace summary. Does not create a workspace or guest.",
+  "baseUrl": "http://127.0.0.1:5173",
+  "artifactsDir": "artifacts/qa/remote-vm.image-selection",
+  "parameters": {
+    "guestImageLabel": "Ubuntu 24.04 · v5"
+  },
+  "requires": {
+    "chromeDevtools": true,
+    "remoteHost": "The signed-in QA owner must have a ready, fingerprint-verified host with image selection support and v5 installed"
+  },
+  "steps": [
+    {"useCase": "cases/login.json"},
+    {"useScript": "scripts/open-workspace-modal.json"},
+    {"type": "click", "role": "radio", "name": "VM on remote machine"},
+    {"assert": "snapshot-text", "expected": "Guest image"},
+    {"type": "select", "label": "Guest image", "value": "{{guestImageLabel}}"},
+    {"assert": "snapshot-text", "expected": "Ubuntu 24.04 · v5"},
+    {"capture": "screenshot", "fileName": "remote-vm-image-selection.png"},
+    {"capture": "console"},
+    {"capture": "network"}
+  ],
+  "cleanup": [
+    {"type": "clearLocalStorageKeys", "keys": ["mapache.qaLogin", "mapache.qaSecret"]}
+  ]
+}

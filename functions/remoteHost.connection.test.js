@@ -17,6 +17,7 @@ test("real SSH handshake pins keys, authenticates existing PKCS8 keys, and runs 
   let replyMode = "normal";
   const commands = [];
   let receivedConfiguration;
+  let receivedImageSelection;
   const peers = new Set();
   const server = new Server({hostKeys: [serverKeys.private]}, (client) => {
     peers.add(client);
@@ -43,17 +44,34 @@ test("real SSH handshake pins keys, authenticates existing PKCS8 keys, and runs 
           });
           return;
         }
-        if (replyMode === "hang") return;
-        if (replyMode === "full") {
-          stream.stderr.write("No space left on device: /private/host/path");
-          stream.exit(1); stream.end(); return;
-        }
-        if (replyMode === "invalid") { stream.end("not json"); return; }
-        const result = {version: "1", network: "mapache-vm", ready: replyMode !== "incomplete", ...(info.command.endsWith("capacity") ?
-          {cpuCount: 20, memoryBytes: 64 * 1024 ** 3, freeDiskBytes: 100 * 1024 ** 3} : {virsh: ""})};
-        stream.write(JSON.stringify(result));
-        stream.exit(0);
-        stream.end();
+        const respond = () => {
+          if (replyMode === "hang") return;
+          if (replyMode === "full") {
+            stream.stderr.write("No space left on device: /private/host/path");
+            stream.exit(1); stream.end(); return;
+          }
+          if (replyMode === "invalid") { stream.end("not json"); return; }
+          const result = {version: "1", network: "mapache-vm", ready: replyMode !== "incomplete",
+            ...(info.command.endsWith("status") ? {supportsImageSelection: true, guestImageName: "mapache-remote-guest", stableRelease: "v7",
+              guestImages: [{releaseTag: "v7", imageVersion: "ubuntu-24.04-v7", label: "Ubuntu 24.04", selectionOrder: 70,
+                selectable: true, available: true, imageSha256: "a".repeat(64), capabilities: {terminal: true, chrome: true, npm: true}}]} : {}),
+            ...(info.command.endsWith("capacity") ?
+            {cpuCount: 20, memoryBytes: 64 * 1024 ** 3, freeDiskBytes: 100 * 1024 ** 3} : {virsh: ""})};
+          stream.write(JSON.stringify(result));
+          stream.exit(0);
+          stream.end();
+        };
+        if (["mapache-vm create ", "mapache-vm start "].some((prefix) => info.command.startsWith(prefix))) {
+          let input = "";
+          const noInputTimer = setTimeout(respond, 100);
+          stream.on("data", (data) => { input += data.toString(); });
+          stream.on("data", () => clearTimeout(noInputTimer));
+          stream.on("end", () => {
+            clearTimeout(noInputTimer);
+            receivedImageSelection = input ? JSON.parse(input) : null;
+            respond();
+          });
+        } else respond();
       });
     }));
   });
@@ -73,6 +91,8 @@ test("real SSH handshake pins keys, authenticates existing PKCS8 keys, and runs 
   request.host.hostKeyFingerprint = fingerprint;
   const result = await connectRemoteHost(request);
   assert.equal(result.capacity.cpuCount, 20);
+  assert.equal(result.supportsImageSelection, true);
+  assert.equal(result.guestImages[0].releaseTag, "v7");
   assert.deepEqual(commands, ["mapache-vm status", "mapache-vm capacity"]);
   const operation = {...request, action: "inspect", guestName: "mapache-ws-test"};
   const authBefore = authAttempts;
@@ -84,6 +104,13 @@ test("real SSH handshake pins keys, authenticates existing PKCS8 keys, and runs 
     await runRemoteHostCommand({...operation, action});
     assert.equal(commands.at(-1), `mapache-vm ${action}${action === "capacity" ? "" : " mapache-ws-test"}`);
   }
+  const pinnedImage = {imageRelease: "v5", imageSha256: "b".repeat(64)};
+  await runRemoteHostCommand({...operation, action: "create", guest: pinnedImage});
+  assert.deepEqual(receivedImageSelection, pinnedImage);
+  await runRemoteHostCommand({...operation, action: "start", guest: pinnedImage});
+  assert.deepEqual(receivedImageSelection, pinnedImage);
+  await assert.rejects(runRemoteHostCommand({...operation, action: "create", guest: {...pinnedImage, imageRelease: "../v5"}}), /remote_host_command_invalid/);
+  await assert.rejects(runRemoteHostCommand({...operation, action: "create", guest: {imageRelease: "v5"}}), /remote_host_command_invalid/);
   replyMode = "full";
   const configuration = {SESSION_ID: "private-session-value"};
   assert.deepEqual(await runRemoteHostCommand({...operation, action: "configure", configuration}), {configured: true});

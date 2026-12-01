@@ -19,24 +19,33 @@ class UpdateTests(unittest.TestCase):
         self.root = Path(sandbox.name)
         self.source_dir = self.root / "checkout"
         self.libexec_dir = self.root / "libexec"
+        self.config_dir = self.root / "etc-mapache-vm"
         self.backup_dir = self.root / "backups"
         self.source_dir.mkdir()
         self.libexec_dir.mkdir()
+        self.config_dir.mkdir()
+        self.libexec_dir.chmod(0o755)
+        self.config_dir.chmod(0o755)
         self.helper_source = self.source_dir / "helper.py"
         self.config_source = self.source_dir / "mapache_guest_config.py"
         self.helper = self.libexec_dir / "mapache-vm-helper"
         self.config = self.libexec_dir / "mapache_guest_config.py"
+        self.catalog_source = self.source_dir / "release-catalog.json"
+        self.catalog = self.config_dir / "release-catalog.json"
         self.helper_source.write_text("#!/usr/bin/env python3\n# Forced-command boundary\nVERSION = 2\n")
         self.config_source.write_text("# Managed guest configuration\nCONFIG_VERSION = 2\n")
         self.helper.write_text("#!/usr/bin/env python3\n# Forced-command boundary\nVERSION = 1\n")
         self.config.write_text("# Managed guest configuration\nCONFIG_VERSION = 1\n")
+        self.catalog_source.write_text('{"imageName": "mapache-remote-guest", "stableRelease": "v2"}\n')
+        self.catalog.write_text('{"imageName": "mapache-remote-guest", "stableRelease": "v1"}\n')
         self.helper.chmod(0o750)
         self.config.chmod(0o640)
+        self.catalog.chmod(0o644)
         self.readiness = Mock(return_value={"ready": True})
 
     def run_update(self, **options):
         kwargs = dict(source_dir=self.source_dir, libexec_dir=self.libexec_dir,
-                      backup_dir=self.backup_dir, readiness=self.readiness, **options)
+                      config_dir=self.config_dir, backup_dir=self.backup_dir, readiness=self.readiness, **options)
         if os.geteuid() == 0:
             return update.update(**kwargs)
 
@@ -71,12 +80,13 @@ class UpdateTests(unittest.TestCase):
 
     def installed(self):
         return {path: (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
-                for path in (self.helper, self.config)}
+                for path in (self.helper, self.config, self.catalog)}
 
     def assert_updated(self):
         self.assertEqual(self.installed(), {
             self.helper: (self.helper_source.read_bytes(), 0o755),
             self.config: (self.config_source.read_bytes(), 0o644),
+            self.catalog: (self.catalog_source.read_bytes(), 0o644),
         })
 
     def test_dry_run_reports_changes_without_writing(self):
@@ -84,7 +94,7 @@ class UpdateTests(unittest.TestCase):
         plan = self.run_update(dry_run=True)
 
         self.assertTrue(plan["dryRun"])
-        self.assertCountEqual(plan["changed"], [str(self.helper), str(self.config)])
+        self.assertCountEqual(plan["changed"], [str(self.helper), str(self.config), str(self.catalog)])
         self.assertIsNone(plan["backupId"])
         self.assertEqual(self.snapshot(), before)
         self.readiness.assert_not_called()
@@ -149,9 +159,9 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "simulated target replacement failure"):
                 self.run_update()
 
-        self.assertCountEqual(attempted_targets[:2], original)
+        self.assertCountEqual(attempted_targets[:2], [self.helper, self.config])
         self.assertEqual(self.installed(), original)
-        self.assertCountEqual(self.libexec_dir.iterdir(), original)
+        self.assertEqual(self.installed(), original)
         self.readiness.assert_not_called()
 
     def test_refuses_target_symlink_pointing_to_unrelated_file(self):

@@ -145,6 +145,17 @@ describe("workspaceController", () => {
     });
   });
 
+  test("preserves the selected remote guest release in the API request", async () => {
+    const fixture = createFixture();
+    const controller = createWorkspaceController(fixture);
+    await controller.createWorkspace({name: "Remote", source: {
+      type: "remote-libvirt", hostId: "host-1", guestImageRelease: "v5",
+    }});
+    expect(fixture.state.api.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({
+      source: {type: "remote-libvirt", hostId: "host-1", guestImageRelease: "v5"},
+    }));
+  });
+
   test("passes selected environment entries through workspace creation", async () => {
     const fixture = createFixture();
     const controller = createWorkspaceController(fixture);

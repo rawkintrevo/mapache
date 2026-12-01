@@ -165,12 +165,19 @@ async function testRemoteHost(uid, hostId, dependencies = {}) {
   }
 
   const safeCapacity = normalizeCapacity(result && result.capacity);
+  const guestImages = normalizeGuestImages(result && result.guestImages);
+  const supportsImageSelection = result?.supportsImageSelection === true && result.guestImageName === "mapache-remote-guest";
   await doc.ref.set({
     status: HOST_STATUS.READY,
     ready: true,
     lastConnectionAt: timestamp(dependencies),
     lastConnectionError: null,
     ...(safeCapacity ? {capacity: safeCapacity} : {}),
+    guestImageSelectionSupported: supportsImageSelection,
+    guestImageName: supportsImageSelection ? result.guestImageName : null,
+    guestImageStableRelease: supportsImageSelection && /^v[0-9]+$/.test(String(result.stableRelease || "")) ? result.stableRelease : null,
+    guestImages: supportsImageSelection ? guestImages : [],
+    guestImageInventoryCheckedAt: timestamp(dependencies),
     updatedAt: timestamp(dependencies),
   }, {merge: true});
   return {
@@ -319,6 +326,30 @@ function normalizeCapacity(value) {
   return Object.keys(result).length ? result : null;
 }
 
+function normalizeGuestImages(value) {
+  if (!Array.isArray(value) || value.length > 32) return [];
+  return value.flatMap((item) => {
+    const capabilities = item?.capabilities && typeof item.capabilities === "object" ? item.capabilities : {};
+    if (!item || typeof item !== "object" || item.selectable !== true ||
+        !/^v[0-9]+$/.test(String(item.releaseTag || "")) ||
+        item.imageVersion !== `ubuntu-24.04-${item.releaseTag}` ||
+        !Number.isSafeInteger(item.selectionOrder) || item.selectionOrder < 0 ||
+        typeof item.available !== "boolean" ||
+        capabilities.terminal !== true || capabilities.chrome !== true || capabilities.npm !== true) return [];
+    const imageSha256 = /^[0-9a-f]{64}$/.test(String(item.imageSha256 || "")) ? item.imageSha256 : null;
+    return [{
+      releaseTag: item.releaseTag,
+      imageVersion: item.imageVersion,
+      label: String(item.label || item.imageVersion).slice(0, 96),
+      selectionOrder: item.selectionOrder,
+      selectable: true,
+      available: item.available && Boolean(imageSha256),
+      imageSha256,
+      capabilities: {terminal: capabilities.terminal === true, chrome: capabilities.chrome === true, npm: capabilities.npm === true},
+    }];
+  }).sort((a, b) => b.selectionOrder - a.selectionOrder).slice(0, 3);
+}
+
 async function resolveAllowedAddresses(address, dependencies = {}) {
   address = normalizeHostAddress(address);
   if (net.isIP(address)) return [address];
@@ -402,6 +433,11 @@ function serializeRemoteHost(doc) {
     status: data.status || HOST_STATUS.PENDING_SETUP,
     ready: data.ready === true,
     capacity: data.capacity || null,
+    guestImageSelectionSupported: data.guestImageSelectionSupported === true,
+    guestImageName: data.guestImageName || null,
+    guestImageStableRelease: data.guestImageStableRelease || null,
+    guestImages: normalizeGuestImages(data.guestImages),
+    guestImageInventoryCheckedAt: data.guestImageInventoryCheckedAt || null,
     lastConnectionAt: data.lastConnectionAt || null,
     lastConnectionError: data.lastConnectionError || null,
     createdAt: data.createdAt || null,
