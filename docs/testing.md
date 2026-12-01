@@ -141,7 +141,11 @@ Run slower checks when a change touches the related subsystem:
   `scripts/remote-vm-guest/build-image.py --dry-run`. A real build additionally
   requires the pinned Ubuntu artifact, an immutable `gcp-runner` payload,
   `qemu-img`, and `virt-customize`; an isolated KVM boot/readiness/reboot proof
-  is reserved for the #643 rollout gate.
+  is reserved for the #643 rollout gate. On a prepared host, run
+  `sudo python3 scripts/remote-vm-host/verify-guest-agent.py mapache-ws-ID
+  --after-stop-start` to demonstrate the host-local channel with only
+  `guest-ping` and `guest-get-osinfo`; never substitute arbitrary
+  `qemu-agent-command` input.
 - Remote-libvirt lifecycle changes: run
   `node --test functions/remoteVmLifecycle.service.test.js
   functions/runtimeProvider.helpers.test.js functions/runtimeProvider.service.test.js`,

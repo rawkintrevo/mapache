@@ -62,7 +62,7 @@ the new base alongside existing versions, and finishes with the read-only readin
 
 ```bash
 set -e
-image="$PWD/ubuntu-24.04-v7.qcow2"
+image="$PWD/ubuntu-24.04-v8.qcow2"
 manifest="$image.manifest.json"
 expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["imageSha256"])' "$manifest")"
 observed="$(sha256sum "$image" | awk '{print $1}')"
@@ -71,17 +71,54 @@ stage=$(sudo mktemp /var/lib/mapache-vm/images/.mapache-guest-XXXXXX)
 sudo install -o root -g root -m 0644 "$image" "$stage"
 sudo install -o root -g root -m 0644 "$manifest" "/var/lib/mapache-vm/images/$(basename "$manifest")"
 sudo install -o root -g root -m 0644 release-catalog.json /etc/mapache-vm/release-catalog.json
-sudo mv -n "$stage" /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+sudo mv -n "$stage" /var/lib/mapache-vm/images/ubuntu-24.04-v8.qcow2
 sudo rm -f "$stage"
 sudo install -o root -g root -m 0755 helper.py /usr/local/libexec/mapache-vm-helper
 sudo install -o root -g root -m 0644 mapache_guest_config.py /usr/local/libexec/mapache_guest_config.py
 sudo python3 install.py --check-only --json
 ```
 
-This block does not stop or reconfigure an existing guest. A v1 retained disk
-continues to use its v1 backing image; rollback is the same block with the
-previous matching helper and image, after stopping only a newly created v4
-guest if one exists.
+This block does not stop or reconfigure an existing guest. Retained disks
+continue to use their original backing image; rollback is the same block with
+the previous matching helper and image, after stopping only a newly created
+v8 guest if one exists.
+
+### Enable the guest agent on a retained guest
+
+New v8 guests include `qemu-guest-agent` and the host-local virtio channel.
+Existing guests are not changed by installing v8 or updating the helper. To
+migrate one retained guest, first take the workspace out of service and stop it
+through Mapache, confirm that it is `shut off`, and run the reviewed migration
+script with operator sudo:
+
+```bash
+sudo python3 scripts/remote-vm-host/migrate-guest-agent.py \\
+  mapache-ws-WORKSPACE_ID --dry-run
+sudo python3 scripts/remote-vm-host/migrate-guest-agent.py \\
+  mapache-ws-WORKSPACE_ID
+```
+
+The script edits only that guest's retained QCOW2 overlay with `virt-customize`
+to install and enable the package, then adds
+`org.qemu.guest_agent.0` to that domain's inactive definition. It preserves the
+sentinel/workspace files and the original backing image; it refuses a running
+guest, a symlinked disk, an unexpected disk path, or a foreign guest. The
+operation is idempotent and leaves unrelated domains and disks untouched. The
+required stop, package-maintenance, and restart window needs host operator
+sudo; Mapache's restricted SSH helper does not expose this operation.
+
+After the guest is started, verify only the fixed host-local inspection calls:
+
+```bash
+sudo python3 scripts/remote-vm-host/verify-guest-agent.py \\
+  mapache-ws-WORKSPACE_ID --after-stop-start
+```
+
+This runs `guest-ping` and the harmless read-only `guest-get-osinfo` through
+local system libvirt. It does not accept arbitrary QEMU Guest Agent JSON and
+does not provide `guest-exec` or file operations. A pre-migration guest remains
+fully manageable through the DHCP-lease path and reports no guest-agent
+channel; do not infer agent availability from an IP lease.
 
 The lifecycle helper creates one 40 GiB thin QCOW2 overlay per workspace under
 `/var/lib/mapache-vm/disks/`. It defaults to 2 vCPUs and 8192 MiB and exposes

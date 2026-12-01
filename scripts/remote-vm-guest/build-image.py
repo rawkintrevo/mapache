@@ -97,6 +97,14 @@ def validate_manifest(manifest: dict) -> None:
         raise BuildError("guest runtime must separate its private listener from the upstream loopback service")
     if runtime.get("listenPort") != 8080 or runtime.get("upstreamPort") != 8787:
         raise BuildError("guest runtime ports do not match the runner contract")
+    guest_agent = manifest.get("guestAgent") or {}
+    if guest_agent != {
+        "package": "qemu-guest-agent",
+        "service": "qemu-guest-agent.service",
+        "channel": "org.qemu.guest_agent.0",
+        "marker": "/etc/mapache-vm/qemu-guest-agent.enabled",
+    }:
+        raise BuildError("guest must declare the standard QEMU guest-agent contract")
     capabilities = runtime.get("capabilities") or {}
     if capabilities.get("terminal") is not True or capabilities.get("chrome") is not True:
         raise BuildError("guest must retain the native terminal and support headed Chrome")
@@ -287,7 +295,7 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
                 "--expand", "/dev/sda1", str(base_image), str(output)], check=True)
         runner([
             "virt-customize", "-a", str(output),
-            "--install", "ca-certificates,curl,git,openssh-client,python3,xvfb,x11vnc,x11-utils,openbox,fonts-liberation",
+            "--install", "ca-certificates,curl,git,openssh-client,python3,xvfb,x11vnc,x11-utils,openbox,fonts-liberation,qemu-guest-agent",
             "--mkdir", "/opt/mapache",
             "--mkdir", "/etc/mapache-vm",
             "--mkdir", "/usr/local/libexec",
@@ -300,6 +308,8 @@ def build_image(base_image: Path, payload: Path, output: Path, manifest: dict, r
             "--upload", f"{ROOT / 'interactive-home.sh'}:/etc/mapache-vm/interactive-home.sh",
             "--append-line", "/etc/bash.bashrc:. /etc/mapache-vm/interactive-home.sh",
             "--run-command", "useradd --system --no-create-home --home-dir /home/mapache --shell /usr/sbin/nologin mapache || true",
+            "--run-command", "systemctl enable qemu-guest-agent.service",
+            "--run-command", "install -d -m 0755 /etc/mapache-vm && printf 'enabled\\n' > /etc/mapache-vm/qemu-guest-agent.enabled",
             "--run-command", "chown -R mapache:mapache /var/lib/mapache",
             "--run-command", "ln -sT /var/lib/mapache/workspace/home /home/mapache",
             "--run-command", "chmod 0755 /usr/local/libexec/mapache-guest-bootstrap",

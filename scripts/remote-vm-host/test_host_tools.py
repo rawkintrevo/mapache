@@ -94,11 +94,48 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(defined_xml.find("cpu").get("mode"), "host-passthrough")
         self.assertEqual(defined_xml.find("./devices/disk/source").get("file"), original_disk)
 
+    def test_guest_agent_channel_is_standard_and_idempotent(self):
+        self.assertNotIn("guest-agent", helper.ALLOWED_ACTIONS)
+        self.assertNotIn("qemu-agent-command", helper.ALLOWED_ACTIONS)
+        domain = ET.fromstring(helper.guest_xml("mapache-ws-agent-check"))
+        channels = domain.findall("./devices/channel")
+        self.assertEqual(len(channels), 1)
+        target = channels[0].find("target")
+        self.assertEqual(target.get("type"), "virtio")
+        self.assertEqual(target.get("name"), "org.qemu.guest_agent.0")
+        self.assertTrue(helper.has_guest_agent_channel(domain))
+        self.assertFalse(helper.ensure_guest_agent_channel(domain))
+
+        domain.find("devices").remove(channels[0])
+        self.assertFalse(helper.has_guest_agent_channel(domain))
+        self.assertTrue(helper.ensure_guest_agent_channel(domain))
+        self.assertFalse(helper.ensure_guest_agent_channel(domain))
+
+    def test_older_guest_without_channel_remains_inspectable(self):
+        guest_id = "mapache-ws-legacy-agent"
+        domain = ET.fromstring(helper.guest_xml(guest_id))
+        domain.find("devices").remove(domain.find("./devices/channel"))
+        xml = ET.tostring(domain, encoding="unicode")
+
+        def runner(command, **kwargs):
+            if "dominfo" in command:
+                return SimpleNamespace(returncode=0, stdout="State: shut off\nCPU(s): 2\nMax memory: 8388608 KiB\n")
+            if "domifaddr" in command:
+                return SimpleNamespace(returncode=0, stdout="")
+            if "dumpxml" in command:
+                return SimpleNamespace(returncode=0, stdout=xml)
+            raise AssertionError(command)
+
+        observed = helper.inspect_guest(guest_id, runner=runner)
+        self.assertTrue(observed["exists"])
+        self.assertFalse(observed["guestAgentChannel"])
+        self.assertEqual(observed["state"], "stopped")
+
     def test_release_catalog_selects_stable_tag_without_following_symlinks(self):
         tag, release = helper.selected_release()
-        self.assertEqual(tag, "v7")
-        self.assertEqual(release["imageVersion"], "ubuntu-24.04-v7")
-        self.assertEqual(helper.image_path_for_release(release), helper.IMAGE_DIR / "ubuntu-24.04-v7.qcow2")
+        self.assertEqual(tag, "v8")
+        self.assertEqual(release["imageVersion"], "ubuntu-24.04-v8")
+        self.assertEqual(helper.image_path_for_release(release), helper.IMAGE_DIR / "ubuntu-24.04-v8.qcow2")
         self.assertEqual(helper.image_version_for_path(helper.IMAGE_DIR / "ubuntu-24.04-v6.qcow2"), "ubuntu-24.04-v6")
 
     def test_status_checks_network_and_base_image_before_admitting_host(self):

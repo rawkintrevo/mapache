@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "imageName": "mapache-remote-guest",
-  "stableRelease": "v7",
+  "stableRelease": "v8",
   "releases": {
     "v4": {
       "releaseTag": "v4",
@@ -28,6 +28,13 @@
       "releaseTag": "v7",
       "imageVersion": "ubuntu-24.04-v7",
       "fileName": "ubuntu-24.04-v7.qcow2",
+      "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
+      "legacy": true
+    },
+    "v8": {
+      "releaseTag": "v8",
+      "imageVersion": "ubuntu-24.04-v8",
+      "fileName": "ubuntu-24.04-v8.qcow2",
       "sourceImagePackage": "us-central1-docker.pkg.dev/pi-agents-cloud/pi-agents/remote-vm-runner",
       "legacy": false
     }

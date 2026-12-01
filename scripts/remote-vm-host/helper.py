@@ -19,6 +19,10 @@ VERSION = "1"
 APP_PREFIX = "mapache-ws-"
 NETWORK = "mapache-vm"
 GUEST_NETWORK_CIDR = "192.168.250.0/24"
+GUEST_AGENT_CHANNEL = "org.qemu.guest_agent.0"
+GUEST_AGENT_PACKAGE = "qemu-guest-agent"
+GUEST_AGENT_SERVICE = "qemu-guest-agent.service"
+GUEST_AGENT_MARKER = "/etc/mapache-vm/qemu-guest-agent.enabled"
 STORAGE_DIR = Path("/var/lib/mapache-vm")
 IMAGE_DIR = STORAGE_DIR / "images"
 DISK_DIR = STORAGE_DIR / "disks"
@@ -142,6 +146,27 @@ def valid_forward_target(value):
         return False
 
 
+def has_guest_agent_channel(domain):
+    return any(
+        channel.find("target") is not None
+        and channel.find("target").get("type") == "virtio"
+        and channel.find("target").get("name") == GUEST_AGENT_CHANNEL
+        for channel in domain.findall("./devices/channel")
+    )
+
+
+def ensure_guest_agent_channel(domain):
+    if has_guest_agent_channel(domain):
+        return False
+    devices = domain.find("devices")
+    if devices is None:
+        raise ValueError("managed guest domain has no devices")
+    channel = ET.SubElement(devices, "channel", {"type": "unix"})
+    ET.SubElement(channel, "source", {"mode": "bind"})
+    ET.SubElement(channel, "target", {"type": "virtio", "name": GUEST_AGENT_CHANNEL})
+    return True
+
+
 def virsh(*args, runner=subprocess.run):
     return runner(["virsh", "-c", "qemu:///system", *args], check=True, text=True, capture_output=True)
 
@@ -170,28 +195,32 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
     if getattr(info, "returncode", 1) != 0:
         return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
                 "diskName": f"{guest_id}.qcow2", "exists": False, "state": "stopped", "supportsResize": True,
-                "guestIp": None, "autostart": False, "guestImageVersion": None, "guestImageRelease": None}
-    # The image has no QEMU guest agent; the managed NAT network provides
-    # DHCP leases that libvirt can inspect without guest-installed software.
+                "guestIp": None, "autostart": False, "guestImageVersion": None, "guestImageRelease": None,
+                "guestAgentChannel": False}
+    # DHCP leases remain the fallback for older guests. The channel is only a
+    # domain-definition capability; this read never invokes the agent or grants
+    # guest-exec/file access through the restricted helper.
     addresses = virsh_optional("domifaddr", guest_id, "--source", "lease", runner=runner)
     ip_match = re.search(r"\b(192\.168\.250\.(?:[2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4]))/", getattr(addresses, "stdout", "") or "")
     autostart = re.search(r"^Autostart:\s+enable", getattr(info, "stdout", "") or "", re.MULTILINE) is not None
     marker = DISK_DIR / f"{guest_id}.config-id"
     config_id = marker.read_text().strip() if marker.is_file() and (DISK_DIR / f"{guest_id}.seed.iso").is_file() else None
     state = parse_state(getattr(info, "stdout", ""))
+    domain = None
+    xml = virsh_optional("dumpxml", guest_id, runner=runner)
+    if xml.returncode == 0:
+        domain = ET.fromstring(xml.stdout)
     headed_chrome = None
-    if state == "running":
-        # The live domain XML identifies the actual backing chain even when
-        # QEMU owns the disk. Retained older overlays keep their original base.
-        xml = virsh_optional("dumpxml", guest_id, runner=runner)
-        if xml.returncode == 0:
-            domain = ET.fromstring(xml.stdout)
-            for disk in domain.findall("./devices/disk"):
-                source = disk.find("source")
-                backing = disk.find("backingStore/source")
-                if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2"):
-                    headed_chrome = release_for_path(backing.get("file")) if backing is not None else None
-                    break
+    guest_agent_channel = has_guest_agent_channel(domain) if domain is not None else False
+    if domain is not None:
+        # The domain XML identifies the actual backing chain even when QEMU
+        # owns the disk. Retained older overlays keep their original base.
+        for disk in domain.findall("./devices/disk"):
+            source = disk.find("source")
+            backing = disk.find("backingStore/source")
+            if source is not None and source.get("file") == str(DISK_DIR / f"{guest_id}.qcow2"):
+                headed_chrome = release_for_path(backing.get("file")) if backing is not None else None
+                break
     cpu = re.search(r"^CPU\(s\):\s+(\d+)", info.stdout, re.MULTILINE)
     memory = re.search(r"^Max memory:\s+(\d+) KiB", info.stdout, re.MULTILINE)
     return {"version": VERSION, "network": NETWORK, "guestName": guest_id,
@@ -203,7 +232,7 @@ def inspect_guest(guest_id, *, runner=subprocess.run):
             "diskName": f"{guest_id}.qcow2", "exists": True, "supportsWorkspaceHostname": True,
             "state": state,
             "guestIp": ip_match.group(1) if ip_match else None, "autostart": autostart,
-            "configurationId": config_id}
+            "configurationId": config_id, "guestAgentChannel": guest_agent_channel}
 
 
 def guest_xml(guest_id):
@@ -222,6 +251,7 @@ def guest_xml(guest_id):
     <disk type="file" device="disk"><driver name="qemu" type="qcow2"/><source file="{disk}"/><target dev="vda" bus="virtio"/></disk>
     <disk type="file" device="cdrom"><driver name="qemu" type="raw"/><source file="{DISK_DIR / (guest_id + '.seed.iso')}"/><target dev="sda" bus="sata"/><readonly/></disk>
     <interface type="network"><source network="{NETWORK}"/><model type="virtio"/></interface>
+    <channel type="unix"><source mode="bind"/><target type="virtio" name="{GUEST_AGENT_CHANNEL}"/></channel>
     <console type="pty"><target type="serial" port="0"/></console>
   </devices>
 </domain>\n'''

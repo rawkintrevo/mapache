@@ -40,8 +40,14 @@ class GuestImageTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), str(expected))
 
     def test_manifest_pins_guest_contract(self):
-        self.assertEqual(self.manifest["release"], {"imageName": "mapache-remote-guest", "releaseTag": "v7"})
-        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v7")
+        self.assertEqual(self.manifest["release"], {"imageName": "mapache-remote-guest", "releaseTag": "v8"})
+        self.assertEqual(self.manifest["imageVersion"], "ubuntu-24.04-v8")
+        self.assertEqual(self.manifest["guestAgent"], {
+            "package": "qemu-guest-agent",
+            "service": "qemu-guest-agent.service",
+            "channel": "org.qemu.guest_agent.0",
+            "marker": "/etc/mapache-vm/qemu-guest-agent.enabled",
+        })
         self.assertEqual(self.manifest["runtime"]["source"], "session-runner/Dockerfile.remote-vm-runner")
         self.assertEqual(self.manifest["runtime"]["sourceVariant"], "remote-vm-runner")
         self.assertEqual(self.manifest["resources"], {
@@ -141,7 +147,7 @@ class GuestImageTests(unittest.TestCase):
     def test_dry_run_contains_persistence_and_upgrade_contract(self):
         result = builder.plan(None, None, Path("guest.qcow2"), self.manifest)
         self.assertEqual(result["imageName"], "mapache-remote-guest")
-        self.assertEqual(result["releaseTag"], "v7")
+        self.assertEqual(result["releaseTag"], "v8")
         self.assertEqual(result["resources"]["diskGiB"], 40)
         self.assertIn("/var/lib/mapache/workspace/home", result["durablePaths"])
         self.assertEqual(self.manifest["build"]["upgradePolicy"], "new-workspaces-only-unless-explicit-migration")
@@ -167,6 +173,10 @@ class GuestImageTests(unittest.TestCase):
                     self.assertIn("ln -s /var/lib/mapache/workspace/workspace /workspace", command)
                     self.assertIn("ln -sT /var/lib/mapache/workspace/home /home/mapache", command)
                     self.assertIn("grub-install --target=i386-pc /dev/sda && update-grub", command)
+                    install = command[command.index("--install") + 1]
+                    self.assertIn("qemu-guest-agent", install)
+                    self.assertIn("systemctl enable qemu-guest-agent.service", command)
+                    self.assertIn("qemu-guest-agent.enabled", " ".join(command))
                     for i, value in enumerate(command):
                         if value == "--upload":
                             self.assertTrue(Path(command[i + 1].split(":", 1)[0]).is_file())

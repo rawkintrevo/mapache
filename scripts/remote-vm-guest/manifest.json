@@ -2,9 +2,15 @@
   "schemaVersion": 1,
   "release": {
     "imageName": "mapache-remote-guest",
-    "releaseTag": "v7"
+    "releaseTag": "v8"
   },
-  "imageVersion": "ubuntu-24.04-v7",
+  "imageVersion": "ubuntu-24.04-v8",
+  "guestAgent": {
+    "package": "qemu-guest-agent",
+    "service": "qemu-guest-agent.service",
+    "channel": "org.qemu.guest_agent.0",
+    "marker": "/etc/mapache-vm/qemu-guest-agent.enabled"
+  },
   "distribution": {
     "id": "ubuntu",
     "version": "24.04",

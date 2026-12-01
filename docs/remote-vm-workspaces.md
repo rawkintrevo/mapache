@@ -145,7 +145,7 @@ isolated KVM canary, Chrome, Xvfb, x11vnc and Openbox together used about
 470 MiB of proportional memory with one local form open. This is an idle
 measurement. Browsing workload and tab count affect memory use.
 
-Install v7 beside earlier images and update the managed helper. On start,
+Install v8 beside earlier images and update the managed helper. On start,
 the helper inspects the running domain's actual QCOW2 backing image. Only
 a v4-, v5- or v7-backed guest receives a viewer URL. Earlier disks can continue using
 pi-web-ui. Deploy the API, provisioning worker and remote operation reconciler
@@ -400,10 +400,12 @@ surprise.
 
 Guest XML omits graphics devices for the headless v1 guest; `graphics
 type="none"` is not a valid libvirt device. Validate generated definitions with
-`virt-xml-validate <domain.xml> domain` on the prepared host. Guest address
-discovery uses libvirt's DHCP lease source on the managed network, since the
-base image does not install a QEMU guest agent. A missing lease remains a
-missing address and must not be replaced with an assumed guest IP.
+`virt-xml-validate <domain.xml> domain` on the prepared host. New definitions
+include the standard `org.qemu.guest_agent.0` virtio channel, but the channel
+is never used as a public transport or a general command bridge. Guest address
+discovery continues to use libvirt's DHCP lease source as the compatibility
+path for older images without an agent. A missing lease remains a missing
+address and must not be replaced with an assumed guest IP.
 
 The guest exposes its pi-web-ui HTTP and WebSocket service only to the private
 host network. The gateway route is backend-authored from the host, guest and
@@ -436,17 +438,19 @@ remote-operation workers together; existing Cloud Run runners do not need
 new revisions. Live guest boot and broker readiness remain the rollout gate.
 
 The checked-in `scripts/remote-vm-guest/manifest.json` defines the
-`mapache-remote-guest` release contract. The current stable tag is `v7`,
+`mapache-remote-guest` release contract. The current stable tag is `v8`,
 backed by Ubuntu 24.04 LTS amd64, 2 vCPU, 8192 MiB RAM, and a 40 GiB
-thin-provisioned QCOW2 disk. `build-image.py` verifies the dated Ubuntu cloud
-image SHA-256 before producing a standalone QCOW2, validates an immutable
+thin-provisioned QCOW2 disk. It installs and enables `qemu-guest-agent.service`
+for the host-local `org.qemu.guest_agent.0` channel. `build-image.py` verifies
+the dated Ubuntu cloud image SHA-256 before producing a standalone QCOW2,
+validates an immutable
 `remote-vm-runner` payload, and records a sidecar manifest with the base,
 upstream digest, guest release tag, payload provenance, and output hash. The
 VM packaging entry point requires a content-addressed
 `remote-vm-runner@sha256:...` image; mutable tags are not accepted.
 
 `release-catalog.json` is the host-owned selector. It maps the stable guest
-name and release tag to an immutable local QCOW2 filename and retains v4/v5/v6
+name and release tag to an immutable local QCOW2 filename and retains v4/v5/v6/v7
 compatibility entries for inspection and rollback. The helper verifies the
 selected file before creating a new overlay; existing overlays continue to use
 the backing path recorded in their domain XML. Promotion or rollback changes
@@ -773,15 +777,15 @@ overwrite a base QCOW2 image referenced by retained disks. Standard Cloud Run
 session runners do not need a new revision; the gateway does.
 
 
-### v7 stable guest release (#746)
+### v8 guest-agent image release (#745)
 
-New remote VMs select the `mapache-remote-guest` release tag `v7`, containing
-the five-minute authorization renewal from #743 and the current minimal
-interactive Bash home-path rule. The host catalog keeps v4/v5/v6/v7 entries;
-a v6 entry is compatibility metadata and is not selected unless an inventory
-proves that the artifact exists. Functions records both the selected release
-hint and the observed backing release, without treating a queued default as
-proof of deployment.
+New remote VMs select the `mapache-remote-guest` release tag `v8`, containing
+the five-minute authorization renewal from #743, the current minimal
+interactive Bash home-path rule, and the Ubuntu `qemu-guest-agent` package.
+The host catalog keeps v4/v5/v6/v7/v8 entries; v8 is installed beside prior
+images and becomes the selector for new overlays. Functions records both the
+selected release hint and the observed backing release, without treating a
+queued default as proof of deployment.
 
 Build with the immutable remote-runner payload workflow, recording the source
 image digest, committed overlay hashes and final image checksum. Install a
@@ -795,3 +799,14 @@ Deploy `api`, `provisionQueuedSession`, `reconcileRemoteVmOperation`,
 shared provider/default and inspection changes. Standard Cloud Run session
 runners need no new revision; the gateway renewal revision from #743 is already
 compatible. Keep all image files referenced by existing overlays.
+
+The image service and the managed domain definition form one local contract:
+the guest enables `qemu-guest-agent.service`, while new domains include the
+virtio channel `org.qemu.guest_agent.0`. The channel is host-local and is not a
+public API. The restricted `mapache-vm` SSH helper intentionally exposes no
+QEMU Guest Agent command, guest-exec, or file operation. Operators use the
+explicit `migrate-guest-agent.py` maintenance command for one stopped retained
+guest; it installs the package in that overlay and defines only that guest's
+channel. `verify-guest-agent.py` permits only `guest-ping` and the fixed
+read-only `guest-get-osinfo` check. A v4-v7 guest without the channel
+continues to use DHCP lease discovery and must be migrated deliberately.

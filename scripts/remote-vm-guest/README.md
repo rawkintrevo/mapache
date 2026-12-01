@@ -1,7 +1,7 @@
 # Versioned remote VM guest image
 
 `manifest.json` describes the `mapache-remote-guest` release contract for the
-remote-libvirt provider. The current stable release tag is `v7`, backed by
+remote-libvirt provider. The current stable release tag is `v8`, backed by
 Ubuntu 24.04 LTS (amd64), 2 vCPU, 8 GiB RAM, and one 40 GiB thin QCOW2 disk.
 The release tag and image version are separate so promoting a future release
 does not require changing the stable guest image name.
@@ -13,8 +13,10 @@ image is built by `session-runner/Dockerfile.remote-vm-runner` and uses the
 upstream pi-web-ui release without the GCP `managed-keel` integration patch.
 It retains the native terminal protocol, pi-web-ui, connected Chrome, and the
 remote credential/runtime files. Installation-skill files are intentionally
-absent. The image builder installs a checksum-pinned Google Chrome package and
-its desktop dependencies. The extraction command must receive a
+absent. The image builder installs a checksum-pinned Google Chrome package, its
+desktop dependencies, and the Ubuntu `qemu-guest-agent` package. It enables
+`qemu-guest-agent.service` and records an idempotency marker in
+`/etc/mapache-vm/qemu-guest-agent.enabled`. The extraction command must receive a
 content-addressed Docker image (`image@sha256:...`); a mutable tag is rejected.
 
 Build the independent runtime image with the VM-specific Cloud Build
@@ -39,7 +41,7 @@ scripts/remote-vm-guest/prepare-repaired-vm-payload.sh \
 scripts/remote-vm-guest/build-image.py \
   --base-image /var/tmp/ubuntu-24.04-server-cloudimg-amd64.img \
   --payload /tmp/mapache-guest-payload \
-  --output /var/lib/mapache-vm/images/ubuntu-24.04-v7.qcow2
+  --output /var/lib/mapache-vm/images/ubuntu-24.04-v8.qcow2
 
 # Promote only after the sidecar checksum and KVM/auth checks pass. The host
 # release catalog maps the stable tag to this immutable file; existing overlays
@@ -72,23 +74,27 @@ host usage grows with writes. The builder records the base hash, upstream
 runtime digest, overlay source commit and file hashes, payload hash, output
 image checksum, virtual size, and image version in `<output>.manifest.json` for
 lifecycle and upgrade checks. Changing `imageVersion` affects new workspaces
-only. Keep existing backing images in place. Install v7 alongside earlier
+only. Keep existing backing images in place. Install v8 alongside earlier
 versions and use an explicit later migration operation if one is ever approved.
 
 Building requires `qemu-img`, `virt-customize`, a libvirt-capable host, and a
-guest with KVM access. A host without `/dev/kvm` can inspect or prepare an image
+guest with KVM access. The host domain must provide the matching
+`org.qemu.guest_agent.0` virtio channel; the image service remains harmless
+when an older domain has no channel. Install v8 beside earlier versions and
+never overwrite a base image referenced by a retained overlay. A host without
+`/dev/kvm` can inspect or prepare an image
 but cannot provide the isolated boot/persistence proof; that proof belongs to
 the rollout issue (#643).
 
 
 ## Verify five-minute authorization in the built image
 
-Before installing v7, boot a disposable overlay with a synthetic guest-local
+Before installing v8, boot a disposable overlay with a synthetic guest-local
 credential broker and observe a real five-minute renewal:
 
 ```bash
 python3 scripts/remote-vm-guest/verify-auth-image.py \
-  --image /path/to/ubuntu-24.04-v7.qcow2 \
+  --image /path/to/ubuntu-24.04-v8.qcow2 \
   --evidence /tmp/mapache-auth-image-serial.log
 ```
 
