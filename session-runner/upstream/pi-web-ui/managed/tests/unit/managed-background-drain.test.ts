@@ -15,7 +15,7 @@ it("drains a real background job and verifies its process exited", async () => {
 	const frames: ServerMessage[] = [];
 	let disposed = false;
 	const port = createCoreBackground({
-		dataDir: root, emit: (message) => frames.push(message), flushSnapshot() {},
+		dataDir: root, clientId: "test-client", emit: (message) => frames.push(message), flushSnapshot() {},
 		isDisposed: () => disposed, getCwd: () => root, activeConversationId: () => "test", cleanupMinutes: () => 0,
 	});
 	try {

@@ -9,7 +9,7 @@ import {
 	type BeforeAgentStartEvent,
 	type ModelRegistry,
 } from "@earendil-works/pi-coding-agent";
-import { MAPACHE_REFERENCE_PATH, withManagedReference } from "../../packages/keel/src/adapters/sdk/managed-resources.js";
+import { appendManagedReference, MAPACHE_REFERENCE_PATH, withManagedReference } from "../../server/managed-reference.js";
 
 const reference = "# Mapache operating reference\nUse localhost:port in managed Chrome.";
 const original = "SYSTEM.md instructions\n\nAvailable tools: read\nProject AGENTS.md\nUser APPEND_SYSTEM.md";
@@ -120,10 +120,11 @@ describe("managed operating reference", () => {
 		}
 	});
 
-	it("installs the reference at the common SDK session opener after the upstream prompt renderer", () => {
-		const opener = readFileSync(new URL("../../packages/keel/src/adapters/sdk/session-opener.ts", import.meta.url), "utf8");
-		expect(opener).toContain('pi.on("before_agent_start", withManagedReference(');
-		expect(opener.indexOf('name: "mapache-operating-reference"')).toBeGreaterThan(opener.indexOf("createPromptRenderExtension(opts.promptRender)"));
+	it("appends the image-owned reference in the Keel prompt-render path", () => {
+		expect(appendManagedReference("base", { PI_WEB_MANAGED: "1" }, path)).toBe(`base\n\n${reference}`);
+		expect(appendManagedReference(`base\n\n${reference}`, { PI_WEB_MANAGED: "1" }, path)).toBe(`base\n\n${reference}`);
+		const source = readFileSync(new URL("../../server/core-settings-adapter.ts", import.meta.url), "utf8");
+		expect(source).toContain("appendManagedReference");
 		expect(MAPACHE_REFERENCE_PATH).toBe("/app/reference/mapache.md");
 	});
 });

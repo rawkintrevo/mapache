@@ -1,10 +1,10 @@
 {
   "schemaVersion": 2,
   "upstream": {
-    "repository": "https://github.com/xing-shuyin/pi-web-ui",
+    "repository": "https://github.com/xing-shuyin/keel",
     "releaseChannel": "stable",
-    "releaseApiUrl": "https://api.github.com/repos/xing-shuyin/pi-web-ui/releases/latest",
-    "commitApiUrl": "https://api.github.com/repos/xing-shuyin/pi-web-ui/commits/{tag}",
+    "releaseApiUrl": "https://api.github.com/repos/xing-shuyin/keel/releases/latest",
+    "commitApiUrl": "https://api.github.com/repos/xing-shuyin/keel/commits/{tag}",
     "packageName": "keel-agent",
     "requiredFiles": [
       "package.json",
