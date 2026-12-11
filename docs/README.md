@@ -35,6 +35,7 @@ Mapache Tools is a Firebase and Cloud Run app for browser-managed cloud agent se
 | Pi auth and upstream agent settings | [Runner harnesses](./runner-harnesses.md) | [Runtime containers](./runtime-containers.md), [Frontend architecture](./frontend-architecture.md) |
 | Testing and local verification | [Testing](./testing.md) | [Wiki update protocol](./wiki-update-protocol.md) |
 | Deployment, Firebase Hosting, Cloud Functions, Cloud Run service accounts | [Deployment](./deployment.md) | [Runtime containers](./runtime-containers.md), [Testing](./testing.md) |
+| Checkpoint storage cleanup, protected recovery files, manual-only operations | [Checkpoint cleanup](./checkpoint-cleanup.md) | [Runtime containers](./runtime-containers.md), [Deployment](./deployment.md) |
 | Styling, CSS ownership, component sidecars | [Style guide](./STYLE_GUIDE.md) | [CSS decomposition](./css-decomposition.md), [UI components](./ui-components.md) |
 
 ## Canonical Versus Historical

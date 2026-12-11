@@ -1,5 +1,10 @@
 # Deployment
 
+For the December 2026 manual recovery configuration and protected checkpoint
+cleanup, read [Checkpoint cleanup and recovery operations](./checkpoint-cleanup.md)
+before deploying. A full Functions deployment would restore automatic jobs that
+the owner explicitly disabled.
+
 ## Purpose
 
 This page owns Firebase Hosting, Cloud Functions, Cloud Run runner image, CI, and service-account deployment assumptions.
