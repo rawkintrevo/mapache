@@ -515,6 +515,9 @@ Managed agent persistence capture and restore live in
 `session-runner/lib/agentSnapshot.service.js`,
 `session-runner/lib/agentCheckpoint.service.js`, and
 `session-runner/lib/agentCheckpointRestore.service.js`.
+The owner-authorized December 2026 cleanup, retained-object holds, and safe
+recovery/removal order are documented in
+[Checkpoint cleanup and recovery operations](./checkpoint-cleanup.md).
 It stages the fixed `/var/lib/mapache/agent/sessions`, `/pi`, and `/ui` roots
 under a private local directory, then writes a manifest with version, workspace /
 session / generation / boot identity, capture time, relative paths, byte lengths,
